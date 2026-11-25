@@ -484,18 +484,20 @@ private fun DispatchEditScreen(
             }
         },
         actions = {
-            // 跟 LinkGo 一样：右上角两个字「保存」，不加图标、不加胶囊底色
-            Box(
+            // 蓝色胶囊底，但不要勾号，只留「保存」两个字
+            Row(
                 modifier = Modifier
-                    .padding(end = 6.dp)
+                    .padding(end = 10.dp)
                     .clip(RoundedCornerShape(50))
+                    .background(MiuixTheme.colorScheme.primary)
                     .clickable { submit() }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 18.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 AppText(
                     "保存",
-                    fontSize = 16.sp,
-                    color = MiuixTheme.colorScheme.primary,
+                    fontSize = 15.sp,
+                    color = Color.White,
                     fontWeight = FontWeight.Medium,
                 )
             }
@@ -510,6 +512,26 @@ private fun DispatchEditScreen(
                 .padding(top = 186.dp)
                 .padding(bottom = listBottomPadding(40.dp)),
         ) {
+            SmallTitle("规则名称")
+            GroupCard {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    TextField(
+                        value = rule.name,
+                        onValueChange = { rule = rule.copy(name = it) },
+                        label = "留空则显示目标应用名",
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    AppText(
+                        "规则列表里显示的名字，方便区分同一个应用的多条规则",
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+            }
+
             SmallTitle("匹配条件")
             GroupCard {
                 GlassDropdownPreference(
@@ -749,7 +771,14 @@ private fun DispatchEditScreen(
             selected = rule.target,
             onDismiss = { pickerOpen = false },
             onPick = { item ->
-                rule = rule.copy(target = item.pkg, name = rule.name.ifBlank { item.label })
+                // 名字为空、或还等于上一个应用的显示名（说明是自动带出来的名），换应用时跟着改；
+                // 用户自己起过名字就保留，不然改完目标应用列表里还是旧名字
+                val oldLabel = installed.firstOrNull { it.pkg == rule.target }?.label
+                val autoNamed = rule.name.isBlank() || rule.name == oldLabel
+                rule = rule.copy(
+                    target = item.pkg,
+                    name = if (autoNamed) item.label else rule.name,
+                )
                 pickerOpen = false
             },
         )
