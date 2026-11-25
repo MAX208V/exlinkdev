@@ -194,7 +194,7 @@ object CopyDirectHook {
                 buildIntent(rule, url).toUri(Intent.URI_INTENT_SCHEME)
             }
             call(inObj, "addProperty", "intentUri", newUri)
-            rewriteDisplay(cue, rule, label, info.icon, module)
+            rewriteDisplay(cue, rule, label, module)
             return "ok " + rule.target + " (" + newUri.take(120) + ")"
         }
         return "no match"
@@ -211,7 +211,6 @@ object CopyDirectHook {
         cue: Any,
         rule: DispatchRule,
         label: String,
-        iconRes: Int,
         module: XposedModule,
     ) {
         val displayField = cue.javaClass.getDeclaredField("display").apply { isAccessible = true }
@@ -227,13 +226,23 @@ object CopyDirectHook {
             val title = bClass.getField("title").get(brief)
             title?.javaClass?.getField("text")?.set(title, "在" + label + "中打开")
         }.onFailure { module.log(Log.WARN, TAG, "title: $it") }
-        if (iconRes != 0) {
-            runCatching {
-                val icon = bClass.getField("startIcon").get(brief) ?: return@runCatching
-                icon.javaClass.getField("value")
-                    .set(icon, "android.resource://" + rule.target + "/" + iconRes)
-            }.onFailure { module.log(Log.WARN, TAG, "icon: $it") }
-        }
+        // 图标必须 type 与 value 成对改：
+        // aicr 的 IconLoader.d(type, value, imageView) 按 type 分派，
+        // 原数据的 type 多是 "url"（抓站点 favicon），只改 value 会被当成网络地址，
+        // 加载失败只能显示占位图。type="application" 的 value 就是包名，
+        // 走 PackageManager.getApplicationIcon，正好是要的效果。
+        runCatching {
+            val iconField = bClass.getField("startIcon")
+            val existing = iconField.get(brief)
+            val icon = existing ?: iconField.type
+                .getConstructor(String::class.java, String::class.java)
+                .newInstance("application", rule.target)
+                .also { iconField.set(brief, it) }
+            val iconClass = icon.javaClass
+            iconClass.getField("type").set(icon, "application")
+            iconClass.getField("value").set(icon, rule.target)
+        }.onFailure { module.log(Log.WARN, TAG, "icon: $it") }
+
         module.log(
             Log.INFO,
             TAG,
@@ -241,7 +250,13 @@ object CopyDirectHook {
                 bClass.getField("title").get(brief)?.let {
                     it.javaClass.getField("text").get(it)
                 }
-            }.getOrNull(),
+            }.getOrNull() + " icon=" + runCatching {
+                val icon = bClass.getField("startIcon").get(brief)
+                    ?: return@runCatching "null"
+                val c = icon.javaClass
+                c.getField("type").get(icon).toString() + ":" +
+                    c.getField("value").get(icon).toString()
+            }.getOrElse { "err " + it.message },
         )
     }
 
