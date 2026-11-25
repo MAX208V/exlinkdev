@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.TargetApp
 import io.github.sol01st.nobrowser.data.InstalledApps
 import io.github.sol01st.nobrowser.data.ModuleState
@@ -121,6 +122,11 @@ fun AppRoot() {
     // 路由切换时把每个页面的可保存状态（顶栏折叠量、列表位置、滚动位置…）存起来，
     // 返回时原样恢复。AnimatedContent 默认会直接销毁旧页面，rememberSaveable 也就没了。
     val routeStates = rememberSaveableStateHolder()
+
+    // 复制直达的宿主是系统服务，没有桌面入口，不能靠 installed 判断，直接按包名探
+    val hasCopyDirect = remember {
+        runCatching { context.packageManager.getPackageInfo(Constants.COPY_DIRECT_HOST, 0) }.isSuccess
+    }
 
     // 切换 Tab 时回到顶部（保留"进出二级页返回原位"的行为，但不让 Tab 之间共享滚动位置）
     LaunchedEffect(tab) {
@@ -203,8 +209,10 @@ fun AppRoot() {
                         HintState.show("读取 LSPosed 作用域失败：未连接到框架，请先在 LSPosed 里启用本模块")
                     }
                     remote.isEmpty() -> {
+                        // 复制直达的宿主也要一起勾上，否则接管不了系统那颗气泡
                         val pkgs = apps.filter { it.enabled && it.packageName in installedPkgs }
-                            .map { it.packageName }
+                            .map { it.packageName } +
+                            if (hasCopyDirect) listOf(Constants.COPY_DIRECT_HOST) else emptyList()
                         val ok = withContext(Dispatchers.IO) {
                             ScopeManager.syncAll(pkgs) &&
                                 ScopeManager.publishConfig(context, store.exportJson(apps))
@@ -239,6 +247,9 @@ fun AppRoot() {
 
     LaunchedEffect(installed) {
         if (installed.isEmpty()) return@LaunchedEffect
+        if (hasCopyDirect) {
+            withContext(Dispatchers.IO) { ScopeManager.setScope(Constants.COPY_DIRECT_HOST, true) }
+        }
         syncFromScope(silent = true)
     }
 

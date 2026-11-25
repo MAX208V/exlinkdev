@@ -326,5 +326,9 @@ object Constants {
     /** 选择框位置的读写口：宿主进程写不回远程配置，只能通过这个 provider。 */
     const val CHOOSER_POS_AUTHORITY = "io.github.sol01st.nobrowser.pos"
     const val SELF_PACKAGE = "io.github.sol01st.nobrowser"
+
+    /** 小米澎湃 AI 引擎，「复制直达」气泡的宿主；接管它不需要系统框架作用域。 */
+    const val COPY_DIRECT_HOST = "com.xiaomi.aicr"
+
     const val LSPD_DB = "/data/adb/lspd/config/modules_config.db"
 }
