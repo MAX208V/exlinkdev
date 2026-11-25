@@ -59,24 +59,182 @@ object CopyDirectHook {
         }.onFailure {
             module.log(Log.WARN, TAG, "hook unavailable: ${it.javaClass.simpleName} ${it.message}")
         }
+        installBubbleProbe(module, loader)
+    }
+
+    /**
+     * 诊断用：气泡真正渲染时拿到的 CueData 才是 UI 数据源。
+     *
+     * 4.13.2 上 ActionProvider 那条链没被触发（复制直达直接走决定框架），
+     * 所以先挂在 BubbleView.a(CueData) 上，把实际数据打出来再决定改哪一层。
+     */
+    private fun installBubbleProbe(module: XposedModule, loader: ClassLoader) {
+        runCatching {
+            val cueClass = loader.loadClass("com.xiaomi.ai.bubble.core.model.CueData")
+            val bubbleClass = loader.loadClass("com.xiaomi.ai.bubble.core.bubbleview.view.BubbleView")
+            val method = bubbleClass.getDeclaredMethod("a", cueClass)
+            module.hook(method).intercept(object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val cue = chain.getArg(0)
+                    runCatching {
+                        module.log(Log.INFO, TAG, "bubble=" + describe(cue).take(1200))
+                        val r = rewriteCue(module, cue)
+                        module.log(Log.INFO, TAG, "rewrite result=" + r)
+                    }.onFailure { module.log(Log.WARN, TAG, "rewrite cue failed: $it") }
+                    return chain.proceed()
+                }
+            })
+            module.log(Log.INFO, TAG, "bubble probe hooked")
+        }.onFailure {
+            module.log(Log.WARN, TAG, "bubble probe failed: ${it.javaClass.simpleName} ${it.message}")
+        }
+    }
+
+    /**
+     * 改 CueData：actions 里的 intentUri 决定点击去哪，display 决定气泡长什么样。
+     *
+     * 4.13.2 的复制直达走 resolve_intent（不是 get_copy_direct_data），
+     * 所以真正要在渲染前把这一份数据换掉。
+     */
+    private fun rewriteCue(module: XposedModule, cue: Any?): String {
+        if (cue == null) return "null cue"
+        val actionsField = runCatching {
+            cue.javaClass.getDeclaredField("actions").apply { isAccessible = true }
+        }.getOrNull() ?: return "no actions field"
+        val rawActions = runCatching { actionsField.get(cue) }.getOrNull() ?: return "actions null"
+        val actions = rawActions as? List<*> ?: return "actions type=" + rawActions.javaClass.name
+        if (actions.isEmpty()) return "actions empty"
+        for (i in actions.indices) {
+            // 4.13.2 的 actions 里是 Gson 的 JsonObject，不是 JSON 字符串
+            val item = actions[i] ?: return "item $i null"
+            if (!item.javaClass.name.endsWith("JsonObject")) {
+                return "item $i type=" + item.javaClass.name
+            }
+            val inputEl = call(item, "get", "input") ?: return "item $i no input"
+            val input = call(inputEl, "getAsJsonObject") ?: return "item $i input not object"
+            val inEl = call(input, "get", "in") ?: return "item $i no in"
+            val inObj = call(inEl, "getAsJsonObject") ?: return "item $i in not object"
+            val uriEl = call(inObj, "get", "intentUri") ?: return "item $i no intentUri"
+            val intentUri = call(uriEl, "getAsString") as? String
+                ?: return "item $i intentUri not string"
+            val url = runCatching {
+                Intent.parseUri(intentUri, Intent.URI_INTENT_SCHEME).dataString
+            }.getOrNull()
+            if (url == null || !url.startsWith("http")) return "item $i url=" + url
+            val rules = loadRules(module)
+            val rule = UrlUtil.matchDispatch(url, rules, DispatchRule.FROM_COPY)
+                ?: return "no rule for $url (rules=" + rules.size + ")"
+            val app = currentApplication() ?: return "no app context"
+            val pm = app.packageManager
+            val info = runCatching { pm.getApplicationInfo(rule.target, 0) }.getOrNull()
+                ?: return "target not installed: " + rule.target
+            val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(rule.target)
+
+            // JsonObject 本身可变，直接改字段即可，不用替换列表元素
+            call(inObj, "addProperty", "intentUri", buildIntent(rule, url).toUri(Intent.URI_INTENT_SCHEME))
+            rewriteDisplay(cue, rule, label, info.icon, module)
+            return "ok " + rule.target + " (" + url + ")"
+        }
+        return "no match"
+    }
+
+    /** 反射按方法名调用，避免直接依赖 aicr 里的 Gson 类型。 */
+    private fun call(target: Any, name: String, vararg args: Any?): Any? = runCatching {
+        target.javaClass.methods
+            .firstOrNull { it.name == name && it.parameterCount == args.size }
+            ?.invoke(target, *args)
+    }.getOrNull()
+
+    private fun rewriteDisplay(
+        cue: Any,
+        rule: DispatchRule,
+        label: String,
+        iconRes: Int,
+        module: XposedModule,
+    ) {
+        val displayField = cue.javaClass.getDeclaredField("display").apply { isAccessible = true }
+        val display = displayField.get(cue) ?: return
+        val dClass = display.javaClass
+        runCatching {
+            dClass.getField("targetPackage").set(display, rule.target)
+        }.onFailure { module.log(Log.WARN, TAG, "targetPackage: $it") }
+        val brief = runCatching { dClass.getField("briefCard").get(display) }.getOrNull()
+            ?: return module.log(Log.INFO, TAG, "no briefCard")
+        val bClass = brief.javaClass
+        runCatching {
+            val title = bClass.getField("title").get(brief)
+            title?.javaClass?.getField("text")?.set(title, "在" + label + "中打开")
+        }.onFailure { module.log(Log.WARN, TAG, "title: $it") }
+        if (iconRes != 0) {
+            runCatching {
+                val icon = bClass.getField("startIcon").get(brief) ?: return@runCatching
+                icon.javaClass.getField("value")
+                    .set(icon, "android.resource://" + rule.target + "/" + iconRes)
+            }.onFailure { module.log(Log.WARN, TAG, "icon: $it") }
+        }
+        module.log(
+            Log.INFO,
+            TAG,
+            "display title=" + runCatching {
+                bClass.getField("title").get(brief)?.let {
+                    it.javaClass.getField("text").get(it)
+                }
+            }.getOrNull(),
+        )
+    }
+
+    private fun describe(value: Any?): String {
+        if (value == null) return "null"
+        return runCatching {
+            val sb = StringBuilder(value.javaClass.name).append('{')
+            value.javaClass.declaredFields.forEach { f ->
+                if (java.lang.reflect.Modifier.isStatic(f.modifiers)) return@forEach
+                runCatching {
+                    f.isAccessible = true
+                    sb.append(f.name).append('=').append(f.get(value)).append("; ")
+                }
+            }
+            sb.append('}').toString()
+        }.getOrDefault(value.toString())
     }
 
     private fun rewrite(module: XposedModule, chain: XposedInterface.Chain, result: Any?): Any? {
         val action = chain.getArg(0) as? String ?: return result
+        // 诊断阶段放宽到 copy_direct：先确认复制直达到底走哪条 action
+        if (!action.contains("copy_direct")) return result
+        module.log(Log.INFO, TAG, "call action=" + action.take(120) + " result=" + result?.javaClass?.simpleName)
         if (!action.contains(ACTION_TAG)) return result
         val response = result as? Bundle ?: return result
+        module.log(Log.INFO, TAG, "bundle keys=" + response.keySet())
+        val targetRaw = response.get("target_out")
+        module.log(Log.INFO, TAG, "target_out=" + targetRaw?.javaClass?.simpleName)
         val targetText = response.getString("target_out") ?: return result
         val target = JSONObject(targetText)
         val copyDirectText = target.optString("copyDirectData", "")
-        if (copyDirectText.isBlank()) return result
+        if (copyDirectText.isBlank()) {
+            module.log(Log.INFO, TAG, "no copyDirectData, keys=" + target.keys().asSequence().toList())
+            return result
+        }
         val copyDirect = JSONObject(copyDirectText)
         val rawIntent = copyDirect.optString("intentUri", "")
-        if (rawIntent.isBlank()) return result
+        if (rawIntent.isBlank()) {
+            module.log(Log.INFO, TAG, "no intentUri, keys=" + copyDirect.keys().asSequence().toList())
+            return result
+        }
         val url = runCatching {
             Intent.parseUri(rawIntent, Intent.URI_INTENT_SCHEME).dataString
-        }.getOrNull()?.takeIf { it.startsWith("http") } ?: return result
+        }.getOrNull()?.takeIf { it.startsWith("http") }
+        if (url == null) {
+            module.log(Log.INFO, TAG, "url parse failed: " + rawIntent.take(160))
+            return result
+        }
 
-        val rule = UrlUtil.matchDispatch(url, loadRules(module), DispatchRule.FROM_COPY) ?: return result
+        val rules = loadRules(module)
+        val rule = UrlUtil.matchDispatch(url, rules, DispatchRule.FROM_COPY)
+        if (rule == null) {
+            module.log(Log.INFO, TAG, "no rule for $url (rules=${rules.size})")
+            return result
+        }
         val app = currentApplication() ?: return result
         val pm = app.packageManager
         val info = runCatching { pm.getApplicationInfo(rule.target, 0) }.getOrNull() ?: return result
