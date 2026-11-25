@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -72,7 +73,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 
-enum class Tab { Apps, Settings }
+enum class Tab { Apps, Rules, Settings }
 
 /** SaveableStateProvider 的 key：每个路由一个稳定字符串，返回时才能恢复页面状态。 */
 private fun Route.saveKey(): String = when (this) {
@@ -106,6 +107,8 @@ fun AppRoot() {
 
     var apps by remember { mutableStateOf(store.load().toList()) }
     var tab by remember { mutableStateOf(Tab.Apps) }
+    /** 规则页进入编辑态时收起底栏，编辑页要给表单留出整屏。 */
+    var dispatchEditing by remember { mutableStateOf(false) }
     var route by remember { mutableStateOf<Route>(Route.Root) }
 
     var installed by remember { mutableStateOf<List<InstalledApps.Item>>(emptyList()) }
@@ -113,6 +116,7 @@ fun AppRoot() {
     var installedLoaded by remember { mutableStateOf(false) }
     // 提到这一层：进出二级页后返回时保留滚动位置
     val appsListState = rememberLazyListState()
+    val rulesListState = rememberLazyListState()
     val settingsListState = rememberLazyListState()
     // 路由切换时把每个页面的可保存状态（顶栏折叠量、列表位置、滚动位置…）存起来，
     // 返回时原样恢复。AnimatedContent 默认会直接销毁旧页面，rememberSaveable 也就没了。
@@ -120,10 +124,10 @@ fun AppRoot() {
 
     // 切换 Tab 时回到顶部（保留"进出二级页返回原位"的行为，但不让 Tab 之间共享滚动位置）
     LaunchedEffect(tab) {
-        if (tab == Tab.Apps) {
-            appsListState.scrollToItem(0)
-        } else {
-            settingsListState.scrollToItem(0)
+        when (tab) {
+            Tab.Apps -> appsListState.scrollToItem(0)
+            Tab.Rules -> rulesListState.scrollToItem(0)
+            Tab.Settings -> settingsListState.scrollToItem(0)
         }
     }
     val tap = rememberTapHaptics()
@@ -402,6 +406,12 @@ fun AppRoot() {
                                     route = Route.Add
                                 },
                             )
+                        } else if (currentTab == Tab.Rules) {
+                            DispatchScreen(
+                                store = store,
+                                listState = rulesListState,
+                                onEditingChange = { dispatchEditing = it },
+                            )
                         } else {
                             SettingsScreen(
                                 store = store,
@@ -483,7 +493,7 @@ fun AppRoot() {
             }
 
             // 首页底栏：0.9.4 的 FloatingNavigationBar，浮层压在内容上，不影响任何页面的可用高度
-            if (route is Route.Root) {
+            if (route is Route.Root && !(tab == Tab.Rules && dispatchEditing)) {
                 Box(
                     Modifier
                         .align(Alignment.BottomCenter)
@@ -545,8 +555,13 @@ private fun BottomBar(
         items = listOf(
             GlassNavigationItem(
                 icon = Icons.Default.Home,
-                label = "首页",
-                contentDescription = "首页",
+                label = "应用",
+                contentDescription = "应用",
+            ),
+            GlassNavigationItem(
+                icon = Icons.Default.List,
+                label = "规则",
+                contentDescription = "规则",
             ),
             GlassNavigationItem(
                 icon = Icons.Default.Settings,
@@ -554,14 +569,25 @@ private fun BottomBar(
                 contentDescription = "设置",
             ),
         ),
-        selectedIndex = if (current == Tab.Apps) 0 else 1,
+        selectedIndex = when (current) {
+            Tab.Apps -> 0
+            Tab.Rules -> 1
+            Tab.Settings -> 2
+        },
         onSelect = { index ->
             tap()
-            onSelect(if (index == 0) Tab.Apps else Tab.Settings)
+            onSelect(
+                when (index) {
+                    0 -> Tab.Apps
+                    1 -> Tab.Rules
+                    else -> Tab.Settings
+                },
+            )
         },
         backdrop = backdrop,
-        // GlassNavigationBar 内部强制 fillMaxWidth，用固定宽度保持原来紧凑胶囊的观感
-        modifier = Modifier.width(220.dp),
+        // GlassNavigationBar 内部强制 fillMaxWidth：三项时按每项 110dp 给足宽度，
+        // 视觉密度与原来两项（220dp）保持一致
+        modifier = Modifier.width(330.dp),
     )
 }
 

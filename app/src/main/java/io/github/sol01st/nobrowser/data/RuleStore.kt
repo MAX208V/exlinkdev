@@ -3,6 +3,7 @@ package io.github.sol01st.nobrowser.data
 import android.content.Context
 import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.DefaultRules
+import io.github.sol01st.nobrowser.core.DispatchRule
 import io.github.sol01st.nobrowser.core.RulesCodec
 import io.github.sol01st.nobrowser.core.TargetApp
 import java.io.File
@@ -105,12 +106,29 @@ class RuleStore(context: Context) {
         RulesCodec.decode(DefaultRules.JSON).firstOrNull { it.packageName == packageName }
 
     fun save(list: List<TargetApp>) {
-        // 同步写：规则很小，apply() 的异步落盘在进程被立刻回收时会丢
-        sp.edit().putString(Constants.PREFS_KEY_RULES, RulesCodec.encode(list, UiPrefs.logging(app)))
-            .commit()
+        // 同步写：规则很小，apply() 的异步落盘在进程被立刻回收时会丢。
+        // 必须把链接去向一并写回，否则每次改宿主规则都会把用户配的去向清空。
+        sp.edit().putString(
+            Constants.PREFS_KEY_RULES,
+            RulesCodec.encode(list, UiPrefs.logging(app), loadDispatch()),
+        ).commit()
     }
 
-    fun exportJson(list: List<TargetApp>): String = RulesCodec.encode(list, UiPrefs.logging(app))
+    /** 链接去向规则；配置里没有这一段时是空表（等于全部走浏览器）。 */
+    fun loadDispatch(): MutableList<DispatchRule> =
+        RulesCodec.decodeDispatch(sp.getString(Constants.PREFS_KEY_RULES, null))
+
+    /** 只改链接去向，宿主应用那一半配置原样保留。 */
+    fun saveDispatch(rules: List<DispatchRule>) {
+        val apps = load()
+        sp.edit().putString(
+            Constants.PREFS_KEY_RULES,
+            RulesCodec.encode(apps, UiPrefs.logging(app), rules),
+        ).commit()
+    }
+
+    fun exportJson(list: List<TargetApp>): String =
+        RulesCodec.encode(list, UiPrefs.logging(app), loadDispatch())
 
     fun importJson(text: String): MutableList<TargetApp>? {
         val list = RulesCodec.decode(text)

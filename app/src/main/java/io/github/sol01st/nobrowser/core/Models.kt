@@ -132,17 +132,127 @@ data class TargetApp(
     }
 }
 
+/**
+ * 分发规则：一条链接该交给谁、怎么交。
+ *
+ * 与 [TargetApp] 的分工：
+ * - `TargetApp` 管「宿主应用里哪些跳转要被拦」，按应用配置；
+ * - `DispatchRule` 管「拦下来的链接最终去哪儿」，全局生效，与来源应用无关。
+ *
+ * 规则表默认为空。空表时所有链接仍交给系统浏览器，行为与本功能上线前完全一致。
+ */
+data class DispatchRule(
+    /** 显示名，留空时界面上用目标应用名。 */
+    var name: String = "",
+    /** 匹配内容，含义由 [matchMode] 决定。 */
+    var match: String = "",
+    /** 匹配方式，见 MATCH_* 常量。 */
+    var matchMode: String = MATCH_HOST,
+    /** 目标应用包名。 */
+    var target: String = "",
+    /** 交给目标应用的方式，见 OPEN_* 常量。 */
+    var action: String = OPEN_VIEW,
+    /** action=view 时可指定入口 Activity，留空由系统解析。 */
+    var activity: String = "",
+    /** action=scheme 时的链接模板，支持 {url} {scheme} {host} {path} {query} {1} {2}。 */
+    var scheme: String = "",
+    /** 改写模板，留空表示不改写。变量同上。 */
+    var template: String = "",
+    /** 正则提取，留空表示取整条链接。 */
+    var extract: String = "",
+    /** 先跟随 302 展开短链接，再参与匹配。 */
+    var resolve302: Boolean = false,
+    /** 展开后按新链接再匹配一次（只判断一次，防循环）。 */
+    var redistribute: Boolean = false,
+    /** 打开后把最终链接放进剪贴板。 */
+    var copyAfter: Boolean = false,
+    /** 触发来源，见 FROM_* 常量。 */
+    var source: String = FROM_BOTH,
+    var enabled: Boolean = true,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("name", name)
+        put("match", match)
+        put("matchMode", matchMode)
+        put("target", target)
+        put("action", action)
+        put("activity", activity)
+        put("scheme", scheme)
+        put("template", template)
+        put("extract", extract)
+        put("resolve302", resolve302)
+        put("redistribute", redistribute)
+        put("copyAfter", copyAfter)
+        put("source", source)
+        put("enabled", enabled)
+    }
+
+    companion object {
+        /** 网址包含：配 `qq.com` 连带 `wx.qq.com` 一起算命中。 */
+        const val MATCH_HOST = "host"
+
+        /** 整条链接完全一致。 */
+        const val MATCH_EXACT = "exact"
+
+        /** 正则表达式。 */
+        const val MATCH_REGEX = "regex"
+
+        /** 用目标应用直接打开这条链接。 */
+        const val OPEN_VIEW = "view"
+
+        /** 把链接分享给目标应用（解析、下载类工具走这条）。 */
+        const val OPEN_SEND = "send"
+
+        /** 按自定义链接模板打开目标应用。 */
+        const val OPEN_SCHEME = "scheme"
+
+        /** 只把链接放进剪贴板并打开目标应用，由用户自己粘贴。 */
+        const val OPEN_COPY = "copy"
+
+        /** 点击链接触发。 */
+        const val FROM_CLICK = "click"
+
+        /** 复制内容触发。 */
+        const val FROM_COPY = "copy"
+
+        /** 两种来源都算。 */
+        const val FROM_BOTH = "both"
+
+        fun fromJson(o: JSONObject): DispatchRule = DispatchRule(
+            name = o.optString("name"),
+            match = o.optString("match"),
+            matchMode = o.optString("matchMode").takeIf { it.isNotBlank() } ?: MATCH_HOST,
+            target = o.optString("target"),
+            action = o.optString("action").takeIf { it.isNotBlank() } ?: OPEN_VIEW,
+            activity = o.optString("activity"),
+            scheme = o.optString("scheme"),
+            template = o.optString("template"),
+            extract = o.optString("extract"),
+            resolve302 = o.optBoolean("resolve302", false),
+            redistribute = o.optBoolean("redistribute", false),
+            copyAfter = o.optBoolean("copyAfter", false),
+            source = o.optString("source").takeIf { it.isNotBlank() } ?: FROM_BOTH,
+            enabled = o.optBoolean("enabled", true),
+        )
+    }
+}
+
 object RulesCodec {
 
     /** 规则文件格式版本，导入时用于兼容性判断。3 起链路规则带 scope。 */
     const val SCHEMA_VERSION = 3
 
-    fun encode(apps: List<TargetApp>, logging: Boolean = true): String = JSONObject()
+    fun encode(
+        apps: List<TargetApp>,
+        logging: Boolean = true,
+        dispatch: List<DispatchRule> = emptyList(),
+    ): String = JSONObject()
         .put("schemaVersion", SCHEMA_VERSION)
         .put("exportedAt", System.currentTimeMillis())
         .put("count", apps.size)
         .put("logging", logging)
         .put("list", JSONArray().apply { apps.forEach { put(it.toJson()) } })
+        .put("dispatch", JSONArray().apply { dispatch.forEach { put(it.toJson()) } })
         .toString()
 
     /** 日志总开关：缺省 true，老配置没有这个字段时继续记录。 */
@@ -163,6 +273,34 @@ object RulesCodec {
                 // 包名为空的条目直接丢弃，避免导入脏数据
                 if (app.packageName.isBlank()) continue
                 out.add(app)
+            }
+        }
+        return out
+    }
+
+    /**
+     * 分发规则解码。
+     *
+     * 与 [decode] 分开解析，是为了让老版本读到新文件时忽略这个字段、不做任何行为改变；
+     * 同时空表也安全——没有分发规则时链接一律走系统浏览器。
+     */
+    fun decodeDispatch(json: String?): MutableList<DispatchRule> {
+        val out = mutableListOf<DispatchRule>()
+        if (json.isNullOrBlank()) return out
+        runCatching {
+            val root = runCatching { JSONObject(json) }.getOrNull() ?: return@runCatching
+            val arr = root.optJSONArray("dispatch") ?: return@runCatching
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val rule = DispatchRule.fromJson(o)
+                // 目标包名为空的条目直接丢弃，避免脏配置在拦截面刷异常
+                if (rule.target.isBlank()) continue
+                // 非正则模式下换行没有意义：统一成空格，
+                // 否则单行的匹配内容输入框只会显示第一行，看着像丢了数据
+                if (rule.matchMode != DispatchRule.MATCH_REGEX) {
+                    rule.match = rule.match.replace(Regex("[\\r\\n]+"), " ").trim()
+                }
+                out.add(rule)
             }
         }
         return out

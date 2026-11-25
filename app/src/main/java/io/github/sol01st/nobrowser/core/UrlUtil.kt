@@ -163,4 +163,151 @@ object UrlUtil {
         val target = decodeHttp(queryParam(uri, "reminderUrl")) ?: return url
         return target
     }
+
+    // ---------- 链接去向（分发规则） ----------
+
+    /**
+     * 按分发规则表挑出这条链接的去向。
+     *
+     * 顺序即优先级：用户在界面上排在前面的规则先判。表为空返回 null，
+     * 调用方据此继续走「系统浏览器」的老路径。
+     *
+     * @param from 触发来源，[DispatchRule.FROM_CLICK] 或 [DispatchRule.FROM_COPY]。
+     */
+    fun matchDispatch(
+        url: String,
+        rules: List<DispatchRule>,
+        from: String = DispatchRule.FROM_CLICK,
+    ): DispatchRule? {
+        if (rules.isEmpty()) return null
+        for (rule in rules) {
+            if (!rule.enabled) continue
+            val source = rule.source
+            if (source != DispatchRule.FROM_BOTH && source != from) continue
+            if (matchesDispatch(url, rule)) return rule
+        }
+        return null
+    }
+
+    /**
+     * 一条规则可以写多行，任一行命中即算命中。
+     *
+     * 域名与精确匹配还额外接受逗号/空格分隔；正则表达式只按行拆——
+     * 正则里出现逗号或空格太正常，拆了就会把合法表达式掰坏。
+     */
+    private fun matchesDispatch(url: String, rule: DispatchRule): Boolean {
+        val patterns = rule.match
+            .split('\n')
+            .flatMap { line ->
+                if (rule.matchMode == DispatchRule.MATCH_REGEX) {
+                    listOf(line)
+                } else {
+                    line.split(',', '，', ' ', '\t', '、')
+                }
+            }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (patterns.isEmpty()) return false
+        return patterns.any { matchesOne(url, rule.matchMode, it) }
+    }
+
+    private fun matchesOne(url: String, mode: String, pattern: String): Boolean {
+        return when (mode) {
+            DispatchRule.MATCH_EXACT ->
+                trimTrailing(url).equals(trimTrailing(pattern), ignoreCase = true)
+
+            DispatchRule.MATCH_REGEX ->
+                runCatching { Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(url) }
+                    .getOrDefault(false)
+
+            else -> {
+                val host = hostOf(url) ?: return false
+                var p = pattern.lowercase().removePrefix("http://").removePrefix("https://")
+                val exact = p.startsWith(EXACT_PREFIX)
+                if (exact) p = p.substring(1)
+                p = p.removePrefix("*.").substringBefore('/').substringBefore('?')
+                if (p.isEmpty()) return false
+                if (exact) host == p else host == p || host.endsWith(".$p")
+            }
+        }
+    }
+
+    /**
+     * 按规则改写链接：先正则提取，再套模板。
+     *
+     * 模板变量：{url} {scheme} {host} {path} {query}，以及提取正则的捕获组 {1} {2}…
+     * 规则没有配提取或模板时原样返回，不会把链接变成空串。
+     */
+    fun expandDispatch(url: String, rule: DispatchRule): String {
+        var current = url
+        if (rule.extract.isNotBlank()) {
+            val match = runCatching { Regex(rule.extract).find(current) }.getOrNull()
+            if (match != null) {
+                current = if (match.groupValues.size > 1) match.groupValues[1] else match.value
+            }
+        }
+        if (rule.template.isNotBlank()) {
+            current = fillTemplate(rule.template, current, rule.extract)
+        }
+        return current.ifBlank { url }
+    }
+
+    /** 把模板里的占位符换成实际值；取不到的变量替换成空串而不是保留原样。 */
+    fun fillTemplate(template: String, url: String, extractPattern: String = ""): String {
+        val uri = runCatching { Uri.parse(url) }.getOrNull()
+        val groups = if (extractPattern.isNotBlank()) {
+            runCatching { Regex(extractPattern).find(url) }.getOrNull()?.groupValues ?: emptyList()
+        } else {
+            emptyList()
+        }
+        var out = template
+            .replace("{url}", url)
+            .replace("{scheme}", uri?.scheme ?: "")
+            .replace("{host}", uri?.host ?: "")
+            .replace("{path}", uri?.path ?: "")
+            .replace("{query}", uri?.query ?: "")
+        for (i in 1..9) out = out.replace("{$i}", groups.getOrNull(i) ?: "")
+        return out
+    }
+
+    /**
+     * 跟随 302 拿到真实地址（短链展开）。
+     *
+     * 这是**阻塞网络调用**，只能放在后台线程；失败或超时就返回原链接，绝不抛异常。
+     */
+    fun followRedirects(url: String, maxHops: Int = 3, timeoutMs: Int = 3000): String {
+        var current = url
+        var hops = 0
+        while (hops < maxHops) {
+            val conn = runCatching {
+                (java.net.URL(current).openConnection() as java.net.HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                    requestMethod = "GET"
+                    setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 " +
+                            "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+                    )
+                }
+            }.getOrNull() ?: return current
+            try {
+                val code = conn.responseCode
+                if (code !in 300..399) return current
+                val location = conn.getHeaderField("Location") ?: return current
+                val next = runCatching {
+                    java.net.URL(java.net.URL(current), location).toString()
+                }.getOrNull() ?: return current
+                if (!next.startsWith("http", ignoreCase = true)) return current
+                current = next
+            } catch (_: Throwable) {
+                return current
+            } finally {
+                runCatching { conn.disconnect() }
+            }
+            hops++
+        }
+        return current
+    }
 }

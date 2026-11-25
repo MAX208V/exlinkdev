@@ -29,6 +29,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.DefaultRules
+import io.github.sol01st.nobrowser.core.DispatchRule
 import io.github.sol01st.nobrowser.core.LinkRule
 import io.github.sol01st.nobrowser.core.RulesCodec
 import io.github.sol01st.nobrowser.core.TargetApp
@@ -86,6 +87,14 @@ internal object HookEngine {
     @Volatile
     private var currentApp: TargetApp? = null
 
+    /**
+     * 链接去向规则（全局，与宿主应用无关）。
+     *
+     * 空表是默认状态：此时所有链接照旧交给系统浏览器，行为与本功能加入前完全一致。
+     */
+    @Volatile
+    private var dispatchRules: List<DispatchRule> = emptyList()
+
     /** 宿主侧缓存的远程配置对象，避免每次拦截都重新跨进程取一遍。 */
     private var remotePrefs: android.content.SharedPreferences? = null
 
@@ -105,6 +114,7 @@ internal object HookEngine {
         val raw = readRawConfig(module)
         val app = decodeRules(raw).firstOrNull { it.packageName == packageName && it.enabled } ?: return
         currentApp = app
+        dispatchRules = RulesCodec.decodeDispatch(raw)
         configSignature = signatureOf(raw)
         i("attached to $packageName, rules=${app.rules.size}, ask=${app.askEachTime}")
         install(module, loader)
@@ -121,7 +131,8 @@ internal object HookEngine {
         if (signature == configSignature) return
         configSignature = signature
         currentApp = decodeRules(raw).firstOrNull { it.packageName == packageName && it.enabled }
-        i("config reloaded for $packageName, ask=${currentApp?.askEachTime}")
+        dispatchRules = RulesCodec.decodeDispatch(raw)
+        i("config reloaded for $packageName, ask=${currentApp?.askEachTime}, dispatch=${dispatchRules.size}")
     }
 
     /**
@@ -275,12 +286,150 @@ internal object HookEngine {
         }
         i("intercept pkg=$pkg caller=$caller target=$target url=$openUrl")
 
-        if (app.askEachTime) {
-            activity.runOnUiThread { showChooser(activity, intent, openUrl) }
-        } else {
-            openExternal(activity, openUrl)
+        // 链接去向：规则表为空时返回 null，后面走的还是原来那条「交给系统浏览器」的路。
+        val hit = UrlUtil.matchDispatch(openUrl, dispatchRules, DispatchRule.FROM_CLICK)
+
+        // 短链展开是网络调用，必须离开主线程；展开完可能命中另一条规则，所以再匹配一次。
+        if (hit != null && hit.resolve302) {
+            Thread {
+                val expanded = UrlUtil.followRedirects(openUrl)
+                var rule = hit
+                val finalUrl = UrlUtil.expandDispatch(expanded, hit)
+                if (expanded != openUrl && hit.redistribute) {
+                    UrlUtil.matchDispatch(finalUrl, dispatchRules, DispatchRule.FROM_CLICK)?.let { rule = it }
+                }
+                val target = rule
+                activity.runOnUiThread {
+                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                    deliver(activity, app, intent, finalUrl, target)
+                }
+            }.start()
+            return null
         }
+
+        val finalUrl = if (hit != null) UrlUtil.expandDispatch(openUrl, hit) else openUrl
+        deliver(activity, app, intent, finalUrl, hit)
         return null
+    }
+
+    /**
+     * 拦截后的分发出口。
+     *
+     * 三条路：问一下再走（弹胶囊）、直接去目标应用、直接去浏览器。
+     * 目标为 null 时一切照旧，就是加这个功能之前的行为。
+     */
+    private fun deliver(
+        activity: Activity,
+        app: TargetApp,
+        origin: Intent,
+        url: String,
+        destination: DispatchRule?,
+    ) {
+        when {
+            app.askEachTime -> showChooser(activity, origin, url, destination)
+            destination != null -> openByRule(activity, url, destination)
+            else -> openExternal(activity, url)
+        }
+    }
+
+    /**
+     * 按规则把链接交给目标应用。
+     *
+     * 失败一律回退浏览器：目标没装、目标不收这条链接（没做 App Links 验证）、
+     * 启动入口被系统拒绝，这几种情况用户看到的都应该是「浏览器打开了网页」，
+     * 而不是点了没反应。
+     */
+    private fun openByRule(activity: Activity, url: String, rule: DispatchRule) {
+        val pkg = rule.target
+        runCatching {
+            if (pkg.isBlank() || !isPackageInstalled(activity, pkg)) {
+                i("target missing: $pkg -> browser")
+                openExternal(activity, url)
+                return
+            }
+
+            val intent = when (rule.action) {
+                DispatchRule.OPEN_SEND -> Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, url)
+                    setPackage(pkg)
+                }
+
+                DispatchRule.OPEN_SCHEME -> {
+                    val raw = UrlUtil.fillTemplate(
+                        rule.scheme.ifBlank { url },
+                        url,
+                        rule.extract,
+                    )
+                    Intent.parseUri(raw, Intent.URI_INTENT_SCHEME).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        putExtra(Constants.EXTRA_GUARD, true)
+                    }
+                }
+
+                DispatchRule.OPEN_COPY -> {
+                    copyToClipboard(activity, url)
+                    activity.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        putExtra(Constants.EXTRA_GUARD, true)
+                    }
+                }
+
+                else -> Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    putExtra(Constants.EXTRA_GUARD, true)
+                    if (rule.activity.isNotBlank()) {
+                        component = android.content.ComponentName(pkg, rule.activity)
+                    } else {
+                        setPackage(pkg)
+                    }
+                }
+            }
+
+            if (intent == null) {
+                i("no launch intent for $pkg -> browser")
+                openExternal(activity, url)
+                return
+            }
+
+            if (rule.copyAfter && rule.action != DispatchRule.OPEN_COPY) {
+                copyToClipboard(activity, url)
+            }
+
+            i("dispatch action=${rule.action} pkg=$pkg url=$url")
+            var started = startExternalDirect(activity, intent)
+            if (!started) {
+                // 直连失败时先走宿主自己的 startActivity（可能被 QQ 的确认框拦一下，但至少能起来）
+                started = runCatching { activity.startActivity(intent); true }.getOrDefault(false)
+            }
+            if (!started) {
+                dbgToast(activity, "没起来，改用浏览器")
+                i("dispatch blocked by host -> browser")
+                openExternal(activity, url)
+            }
+        }.onFailure {
+            // ActivityNotFoundException / SecurityException 都走这里，退回浏览器保证有反应
+            dbgToast(activity, "失败 ${it.javaClass.simpleName}")
+            i("dispatch failed: ${it.javaClass.simpleName} -> browser")
+            runCatching { openExternal(activity, url) }
+        }
+    }
+
+    /** 临时诊断：release 包会删掉 Log，只能靠 Toast 看链路走到哪。 */
+    private fun dbgToast(context: Context, msg: String) {
+        runCatching {
+            android.widget.Toast.makeText(context.applicationContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun isPackageInstalled(context: Context, pkg: String): Boolean =
+        runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+
+    private fun copyToClipboard(context: Context, text: String) {
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("link", text))
+        }
     }
 
     /** 这次 startActivity 是不是由「扫码 / 识别二维码」触发的。 */
@@ -430,14 +579,22 @@ internal object HookEngine {
             val method = service.javaClass.methods
                 .filter { it.name == "startActivity" && it.parameterTypes.size >= 10 }
                 .maxByOrNull { it.parameterTypes.size } ?: return false
-            var stringSeen = 0
+            val types = method.parameterTypes
+            val intentIdx = types.indexOfFirst { it == Intent::class.java }
+            val callingPkgIdx = types.indexOfFirst { it == String::class.java }
             var intSeen = 0
-            val args = method.parameterTypes.map { t ->
+            val args = types.mapIndexed { index, t ->
                 when {
                     t.name == "android.app.IApplicationThread" -> appThread
                     t == Intent::class.java -> intent
-                    // 第一个 String 是 callingPackage，其余（callingFeatureId / resultWho）留空
-                    t == String::class.java -> if (stringSeen++ == 0) activity.packageName else null
+                    t == String::class.java -> when (index) {
+                        callingPkgIdx -> activity.packageName
+                        // intent 后面紧邻的那个 String 是 resolvedType。
+                        // ACTION_VIEW 有 data，留空也能解析；但 ACTION_SEND 只有 type、
+                        // 没有 data，resolvedType 再留空系统就找不到目标，表现是「点了没反应」。
+                        intentIdx + 1 -> intent.type
+                        else -> null
+                    }
                     // 第一个 int 是 requestCode，第二个是 flags
                     t == Int::class.javaPrimitiveType -> if (intSeen++ == 1) intent.flags else 0
                     t == Long::class.javaPrimitiveType -> 0L
@@ -691,7 +848,12 @@ internal object HookEngine {
      * 这里照 LinkGo 的做法：View 自己留 10dp padding，在 onDraw 里用 setShadowLayer 画。
      * 圆角取内部高度的一半，所以不论胶囊多高都是正圆端头。
      */
-    private fun showChooser(activity: Activity, origin: Intent, url: String) {
+    private fun showChooser(
+        activity: Activity,
+        origin: Intent,
+        url: String,
+        destination: DispatchRule? = null,
+    ) {
         if (activity.isFinishing || activity.isDestroyed) return
         runCatching {
             val dark = (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -726,10 +888,21 @@ internal object HookEngine {
             }.getOrNull()
             val hostIconBmp = hostIcon?.let { bmp -> runCatching { rasterize(bmp) }.getOrNull() }
 
-            // 优先用系统默认浏览器的图标，识别不出来才退回自绘的通用浏览器图标
+            // 右半边：命中去向规则时换成目标应用的图标，没命中仍是系统默认浏览器。
+            // 目标没装或图标取不到时安静退回浏览器图标，不能让整个胶囊因为一次取图标失败就不弹。
+            val targetPackage = destination?.target?.takeIf { it.isNotBlank() }
+            val targetIcon = targetPackage?.let { pkg ->
+                runCatching { activity.packageManager.getApplicationIcon(pkg) }.getOrNull()
+            }
+            val externalLabel = targetPackage?.let { pkg ->
+                runCatching {
+                    val info = activity.packageManager.getApplicationInfo(pkg, 0)
+                    activity.packageManager.getApplicationLabel(info).toString()
+                }.getOrNull()
+            } ?: "浏览器打开"
             val browserIcon = defaultBrowserIcon(activity)
-            val browserIconBmp = runCatching {
-                rasterize(browserIcon ?: BrowserGlyphDrawable(glyphColor))
+            val externalIconBmp = runCatching {
+                rasterize(targetIcon ?: browserIcon ?: BrowserGlyphDrawable(glyphColor))
             }.getOrNull()
 
             val dialog = Dialog(activity)
@@ -772,7 +945,17 @@ internal object HookEngine {
                     activity.startActivity(again)
                 }.onFailure { Log.w(TAG, "reopen inside failed", it) }
             }
-            val externalSeg = segmentIcon(browserIconBmp, false, "浏览器打开") { openExternal(activity, url) }
+            val externalSeg = segmentIcon(externalIconBmp, false, externalLabel) {
+                if (destination != null) openByRule(activity, url, destination) else openExternal(activity, url)
+            }
+            // 命中去向时右半边就不再是浏览器了，长按留一个「这次就想用浏览器」的出口
+            if (destination != null) {
+                externalSeg.setOnLongClickListener {
+                    runCatching { dialog.dismiss() }
+                    openExternal(activity, url)
+                    true
+                }
+            }
 
             val divider = View(activity).apply { setBackgroundColor(dividerColor) }
 
