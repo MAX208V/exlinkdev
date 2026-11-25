@@ -131,9 +131,22 @@ object CopyDirectHook {
             val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(rule.target)
 
             // JsonObject 本身可变，直接改字段即可，不用替换列表元素
-            call(inObj, "addProperty", "intentUri", buildIntent(rule, url).toUri(Intent.URI_INTENT_SCHEME))
+            //
+            // intentUri 尽量只替换 package，保留原来的 launchFlags / S.open_source：
+            // 用 Intent.toUri 重新生成会丢掉这些参数，小米的 resolve_intent 解析失败后
+            // 会退回原始 URL（也就是又进了小米浏览器）。
+            val newUri = if (
+                rule.action == DispatchRule.OPEN_VIEW &&
+                rule.activity.isBlank() &&
+                intentUri.contains("package=")
+            ) {
+                intentUri.replace(Regex("package=[^;]+"), "package=" + rule.target)
+            } else {
+                buildIntent(rule, url).toUri(Intent.URI_INTENT_SCHEME)
+            }
+            call(inObj, "addProperty", "intentUri", newUri)
             rewriteDisplay(cue, rule, label, info.icon, module)
-            return "ok " + rule.target + " (" + url + ")"
+            return "ok " + rule.target + " (" + newUri.take(120) + ")"
         }
         return "no match"
     }
