@@ -60,6 +60,55 @@ object CopyDirectHook {
             module.log(Log.WARN, TAG, "hook unavailable: ${it.javaClass.simpleName} ${it.message}")
         }
         installBubbleProbe(module, loader)
+        installLaunchHook(module, loader)
+    }
+
+    /**
+     * 真正决定「点了去哪」的一层。
+     *
+     * 气泡点击时，cognitionService 里的 CueData 只用来画 UI；实际执行发生在
+     * com.xiaomi.aicr:actionprovider 进程，那边按原始 intentUri 重新构造 Intent
+     * （实测就是 pkg=com.android.browser 的 ACTION_VIEW），所以改 CueData 只能改文字和图标。
+     *
+     * 这里在 ContextImpl.startActivity 上做最后一道改写：data 是 http、且规则命中
+     * （来源含复制）就换成目标应用的 Intent，没命中原样放行。
+     */
+    private fun installLaunchHook(module: XposedModule, loader: ClassLoader) {
+        runCatching {
+            val ctxImpl = loader.loadClass("android.app.ContextImpl")
+            val method = ctxImpl.getDeclaredMethod(
+                "startActivity",
+                Intent::class.java,
+                Bundle::class.java,
+            )
+            module.hook(method).intercept(object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val intent = chain.getArg(0) as? Intent ?: return chain.proceed()
+                    val data = intent.dataString ?: intent.data?.toString()
+                    if (data == null || !data.startsWith("http")) return chain.proceed()
+                    val rule = runCatching {
+                        UrlUtil.matchDispatch(data, loadRules(module), DispatchRule.FROM_COPY)
+                    }.getOrNull()
+                    if (rule == null) {
+                        module.log(Log.INFO, TAG, "launch pass " + intent)
+                        return chain.proceed()
+                    }
+                    val fixed = buildIntent(rule, data)
+                    module.log(
+                        Log.INFO,
+                        TAG,
+                        "launch rewrite " + (intent.component?.packageName ?: intent.`package`) +
+                            " -> " + rule.target + " (" + data + ")",
+                    )
+                    val args = chain.args.toMutableList()
+                    args[0] = fixed
+                    return chain.proceed(args.toTypedArray())
+                }
+            })
+            module.log(Log.INFO, TAG, "launch hook installed")
+        }.onFailure {
+            module.log(Log.WARN, TAG, "launch hook failed: ${it.javaClass.simpleName} ${it.message}")
+        }
     }
 
     /**
