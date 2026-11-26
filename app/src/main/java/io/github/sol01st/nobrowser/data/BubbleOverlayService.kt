@@ -121,9 +121,10 @@ class BubbleOverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             android.graphics.PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            // 贴右边：gravity=END 时 x 是「距右边界」的偏移，和官方气泡一样靠右
+            gravity = Gravity.TOP or Gravity.END
+            x = (16 * resources.displayMetrics.density).toInt()
             val savedY = UiPrefs.bubbleY(this@BubbleOverlayService)
-            x = (resources.displayMetrics.widthPixels * 0.30f).toInt()
             y = if (savedY >= 0) savedY else (resources.displayMetrics.heightPixels * 0.62f).toInt()
         }
 
@@ -145,39 +146,51 @@ class BubbleOverlayService : Service() {
         params = null
     }
 
-    /** 长按 180ms 后可上下拖动，松手写回位置；短按照常点击。 */
+    /** 长按 220ms 后才能上下拖动，松手写回位置；短按照常点击。 */
     private fun dragListener(): View.OnTouchListener {
         var downRawY = 0f
         var baseY = 0
+        var armed = false
         var dragging = false
+        var arm: Runnable? = null
         return View.OnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawY = event.rawY
                     baseY = params?.y ?: 0
+                    armed = false
                     dragging = false
                     view.isPressed = true
+                    val runnable = Runnable { armed = true }
+                    arm = runnable
+                    view.postDelayed(runnable, 220)
                     false
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    val dy = (event.rawY - downRawY).toInt()
-                    val moved = movedEnough(dy)
-                    if (moved) dragging = true
-                    if (dragging) {
-                        view.isPressed = false
-                        params?.let { lp ->
-                            lp.y = (baseY + dy).coerceIn(0, resources.displayMetrics.heightPixels - 40)
-                            runCatching { windowManager.updateViewLayout(view, lp) }
+                    if (!armed) {
+                        // 没长按就先动 = 普通滑动，取消长按并交给正常点击流程
+                        if (kotlin.math.abs(event.rawY - downRawY) >
+                            (8 * resources.displayMetrics.density)
+                        ) {
+                            arm?.let { view.removeCallbacks(it) }
                         }
-                        true
-                    } else {
-                        false
+                        return@OnTouchListener false
                     }
+                    dragging = true
+                    view.isPressed = false
+                    val dy = (event.rawY - downRawY).toInt()
+                    params?.let { lp ->
+                        lp.y = (baseY + dy).coerceIn(0, resources.displayMetrics.heightPixels - 40)
+                        runCatching { windowManager.updateViewLayout(view, lp) }
+                    }
+                    true
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    arm?.let { view.removeCallbacks(it) }
                     view.isPressed = false
+                    armed = false
                     if (dragging) {
                         params?.let { UiPrefs.setBubbleY(this, it.y) }
                         dragging = false
@@ -191,9 +204,6 @@ class BubbleOverlayService : Service() {
             }
         }
     }
-
-    private fun movedEnough(dy: Int): Boolean =
-        kotlin.math.abs(dy) > (12 * resources.displayMetrics.density).toInt()
 
     private fun open(pkg: String, url: String) {
         removeBubble()
