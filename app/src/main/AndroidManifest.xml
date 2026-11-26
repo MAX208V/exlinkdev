@@ -30,6 +30,13 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.NiXiang">
 
+        <!-- 气泡点击的跳板：无界面，起来就把目标 intent 转发出去再立刻退出 -->
+        <activity
+            android:name=".data.ForwardActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- 主界面：不导出，只允许应用内部（含 EntryActivity）启动。
              这样即使桌面图标隐藏了，也不会被第三方应用直接拉起。 -->
         <activity

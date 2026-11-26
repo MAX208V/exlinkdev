@@ -318,7 +318,9 @@ internal object HookEngine {
             Thread {
                 val expanded = UrlUtil.followRedirects(openUrl)
                 var rule = hit
-                val finalUrl = UrlUtil.expandDispatch(expanded, hit)
+                // 捕获组取不到时 expandDispatch 返回空串，这里回退到展开后的地址：
+                // 拿「spuId=」这种残废模板去启动，目标应用只会自己再跳一次浏览器。
+                val finalUrl = UrlUtil.expandDispatch(expanded, hit).ifBlank { expanded }
                 if (expanded != openUrl && hit.redistribute) {
                     UrlUtil.matchDispatch(finalUrl, dispatchRules, DispatchRule.FROM_CLICK)?.let { rule = it }
                 }
@@ -331,7 +333,11 @@ internal object HookEngine {
             return null
         }
 
-        val finalUrl = if (hit != null) UrlUtil.expandDispatch(openUrl, hit) else openUrl
+        val finalUrl = if (hit != null) {
+            UrlUtil.expandDispatch(openUrl, hit).ifBlank { openUrl }
+        } else {
+            openUrl
+        }
         deliver(activity, app, intent, finalUrl, hit)
         return null
     }
@@ -380,9 +386,14 @@ internal object HookEngine {
                 }
 
                 DispatchRule.OPEN_SCHEME -> {
-                    val raw = UrlUtil.expandDispatch(url, rule)
+                    val raw = UrlUtil.expandDispatch(url, rule).ifBlank { url }
                     Intent.parseUri(raw, Intent.URI_INTENT_SCHEME).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        // 交给目标应用，别让系统挑；http(s) 深链（得物那类）还要求 BROWSABLE
+                        setPackage(pkg)
+                        if (raw.startsWith("http", true)) {
+                            addCategory(Intent.CATEGORY_BROWSABLE)
+                        }
                         putExtra(Constants.EXTRA_GUARD, true)
                     }
                 }

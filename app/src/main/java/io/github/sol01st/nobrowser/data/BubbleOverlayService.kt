@@ -1,5 +1,6 @@
 package io.github.sol01st.nobrowser.data
 
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -46,6 +47,8 @@ class BubbleOverlayService : Service() {
     private var bubble: View? = null
     private var params: WindowManager.LayoutParams? = null
     private var hideRunnable: Runnable? = null
+    /** 点击后正在发启动请求：期间气泡保持可见（系统据此放行），同时挡住重复点击。 */
+    private var opening = false
 
     /** 用户记住的目标 y。键盘避让只在气泡存活期间临时夹住，不改这个值，收起键盘能回原位。 */
     private var desiredY = 0
@@ -73,8 +76,14 @@ class BubbleOverlayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val pkg = intent?.getStringExtra(EXTRA_PKG)
         val url = intent?.getStringExtra(EXTRA_URL)
-        if (!pkg.isNullOrBlank() && !url.isNullOrBlank()) {
-            handler.post { display(pkg, url) }
+        // pkg 允许为空：没命中规则时就是空包名，气泡改显示默认浏览器
+        val auto = intent?.getBooleanExtra(EXTRA_AUTO, false) ?: false
+        if (!url.isNullOrBlank()) {
+            handler.post {
+                display(pkg.orEmpty(), url)
+                // 诊断入口：显示后直接走点击那条路，方便在 shell 里核对真正拉起了什么
+                if (auto) handler.postDelayed({ open(pkg.orEmpty(), url) }, 300)
+            }
         }
         return START_STICKY
     }
@@ -97,15 +106,17 @@ class BubbleOverlayService : Service() {
         removeBubble()
 
         val pm = packageManager
-        // pkg 为空 = 没命中任何规则，改弹「用浏览器打开」：图标用系统默认浏览器
-        val targetPkg = if (pkg.isNotBlank()) {
-            pkg
-        } else {
-            runCatching {
-                val probe = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
-                pm.resolveActivity(probe, 0)?.activityInfo?.packageName
-            }.getOrNull().orEmpty()
-        }
+        // 气泡的 pkg 是 Xposed 侧传进来的，它用的是那份可能还没刷新的规则缓存：
+        // 规则刚被关掉时缓存里仍是旧目标（迅雷/夸克），图标就会和实际跳转对不上
+        // （显示迅雷、点开却跳星海，或者反过来）。这里以磁盘上的配置为准再匹配一次，
+        // 保证「气泡上显示的是谁」就是「点下去要打开谁」。
+        val store = RuleStore(this)
+        val rules = if (store.loadRulesEnabled()) store.loadDispatch() else emptyList()
+        val fresh = UrlUtil.matchDispatch(url, rules, DispatchRule.FROM_COPY)
+        val uiPkg = fresh?.target.orEmpty()
+        if (uiPkg != pkg) dbg("display pkg=${pkg.ifBlank { "-" }} -> ${uiPkg.ifBlank { "browser" }}")
+        // uiPkg 为空 = 没命中任何规则，改弹「用浏览器打开」：图标用系统默认浏览器
+        val targetPkg = if (uiPkg.isNotBlank()) uiPkg else resolveBrowserPkg(UrlUtil.findUri(url) ?: url)
         val appInfo = runCatching { pm.getApplicationInfo(targetPkg, 0) }.getOrNull()
         val label = appInfo?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() }
             ?: if (targetPkg.isBlank()) "浏览器" else targetPkg
@@ -220,10 +231,45 @@ class BubbleOverlayService : Service() {
             row.post { clampAboveIme() }
             startImeWatch()
             hideRunnable = Runnable { removeBubble() }.also { handler.postDelayed(it, SHOW_MILLIS) }
-            android.util.Log.i(TAG, "bubble shown at y=" + lp.y)
+            // 复制一次就能在「日志」里看到完整判定：命中哪条规则、识别出什么链接、
+            // 302 展开后是什么、最终要启动什么。用户报「不跳转」时让他把这几行发过来即可。
+            dbg("show pkg=$pkg label=$label y=${lp.y} w=${row.width} text=${url.take(100)}")
+            preExpand(url)
         }.onFailure {
             android.util.Log.w(TAG, "addView failed", it)
         }
+    }
+
+    /**
+     * 找「默认浏览器」的包名。
+     *
+     * 不能直接拿 `resolveActivity` 的结果：链接如果有多个候选、又没设唯一默认，
+     * 系统会返回它自己的意图选择器（包名 android / IntentResolver），
+     * 气泡就会显示成「打开 IntentResolver」加一个系统默认图标。
+     * 所以先用一个没有任何应用声明过的链接探一次，拿到真正的浏览器。
+     */
+    private fun resolveBrowserPkg(url: String): String {
+        val pm = packageManager
+        fun probe(link: String): String? = runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link)).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+            }
+            val info = pm.resolveActivity(intent, 0) ?: return@runCatching null
+            val pkgName = info.activityInfo?.packageName ?: return@runCatching null
+            val cls = info.activityInfo?.name.orEmpty()
+            if (pkgName == "android" ||
+                pkgName.contains("intentresolver", true) ||
+                cls.contains("Resolver", true)
+            ) {
+                null
+            } else {
+                pkgName
+            }
+        }.getOrNull()
+
+        // 传进来可能是整段文本（口令/地址），先抽出真正的链接再试探
+        val link = UrlUtil.findUri(url) ?: url
+        return probe(link) ?: probe("https://www.example.com") ?: ""
     }
 
     /**
@@ -494,25 +540,134 @@ class BubbleOverlayService : Service() {
         anim.start()
     }
 
-    private fun open(pkg: String, url: String) {
-        removeBubble()
+    /**
+     * 落盘诊断。
+     *
+     * release 包里 R8 会删掉所有 android.util.Log 调用，出问题时一行日志都看不到；
+     * 这里直接写 filesDir/hook.log（和设置页「日志」读的是同一个文件），
+     * 用户把日志贴出来就能定位卡在哪一步。
+     */
+    /** 显示气泡时顺手把「命中 → 展开 → 最终地址」算一遍写进日志，不点气泡也能排查。 */
+    private fun preExpand(text: String) {
+        try {
+            dbg("preExpand step1")
+            val rules = RuleStore(this).loadDispatch()
+            dbg("preExpand step2 rules=${rules.size}")
+            val rule = UrlUtil.matchDispatch(text, rules, DispatchRule.FROM_COPY)
+            val uri = UrlUtil.findUri(text) ?: text
+            dbg("match rules=${rules.size} rule=${rule?.name ?: "(none)"} uri=$uri")
+            if (rule != null && rule.resolve302 && uri.startsWith("http", true)) {
+                Thread {
+                    val expanded = UrlUtil.followRedirects(uri)
+                    val finalUrl = UrlUtil.expandDispatch(expanded, rule, text)
+                    dbg(
+                        "expand $uri -> $expanded -> " +
+                            (finalUrl.ifBlank { "(捕获组为空，会回退当前链接)" }),
+                    )
+                }.apply { isDaemon = true }.start()
+            } else if (rule != null) {
+                dbg("final ${UrlUtil.expandDispatch(uri, rule, text).ifBlank { "(捕获组为空，回退原链接)" }}")
+            }
+        } catch (t: Throwable) {
+            val c = t.cause
+            dbg("preExpand failed: ${t.javaClass.simpleName}/${t.message} cause=${c?.javaClass?.simpleName}/${c?.message}")
+        }
+    }
+
+    private fun dbg(line: String) {
+        runCatching {
+            val f = java.io.File(filesDir, "hook.log")
+            if (f.length() > 512 * 1024) {
+                val kept = f.readLines().takeLast(400)
+                f.writeText(kept.joinToString("\n") + "\n")
+            }
+            val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+            f.appendText("$ts bubble $line\n")
+        }
+    }
+
+    private fun open(pkg: String, text: String) {
+        // 不要在这里就 removeBubble：气泡是 ExLink 唯一「屏幕上还看得见」的东西，
+        // 系统只在发起方有可见窗口时才放行跨应用启动。先删气泡的话，等 302 展开
+        // （0.4~1 秒）结束再发启动请求时 ExLink 已经算纯后台，请求会被直接取消
+        // （logcat: Abort background activity starts / result code=102）。隐藏改到 launch 之后。
+        if (opening) return
+        opening = true
+        bubble?.let { runCatching { it.alpha = 0.55f } }
+        // 顺手停掉「到点自动消失」的计时：这次点击可能要先联网展开短链（0.4~1 秒，网络差时更久），
+        // 计时器要是中途把气泡收了，展开完再发启动请求时就又变成「纯后台」，前功尽弃。
+        hideRunnable?.let { handler.removeCallbacks(it) }
+        hideRunnable = null
         val store = RuleStore(this)
         // 总开关关掉时按空规则表处理：直接交给浏览器，和「规则全部失效」的语义保持一致
         val rules = if (store.loadRulesEnabled()) store.loadDispatch() else emptyList()
-        val rule = UrlUtil.matchDispatch(url, rules, DispatchRule.FROM_COPY)
+        // 气泡拿到的是复制时的原文（口令/磁力/地址都可能夹着一堆别的内容），
+        // 真正要打开的是里面识别出来的那一条链接。
+        val uri = UrlUtil.findUri(text) ?: text
+        val rule = UrlUtil.matchDispatch(text, rules, DispatchRule.FROM_COPY)
+        dbg("open uri=$uri rule=${rule?.name ?: "none"}/${rule?.action ?: "-"}")
+        // 短链先展开：得物那种 dw4.co 目标应用根本不认，要换成 302 之后的真实地址。
+        // followRedirects 是阻塞网络调用，必须离开主线程。
+        if (rule != null && rule.resolve302 && uri.startsWith("http", true)) {
+            Thread {
+                val expanded = runCatching { UrlUtil.followRedirects(uri) }.getOrDefault(uri)
+                dbg("expand $uri -> $expanded")
+                handler.post { launch(pkg, text, expanded, rule) }
+            }.apply { isDaemon = true }.start()
+            return
+        }
+        launch(pkg, text, uri, rule)
+    }
+
+    /**
+     * 起步的外层包装：**启动请求发出去之后**才隐藏气泡。
+     *
+     * 气泡在屏幕上的这段时间就是 ExLink 的「可见窗口」，系统据此放行跨应用启动；
+     * 发完再延迟 400ms 收掉，既不给系统「纯后台」的口子，也让用户在展开期间看到
+     * 气泡变半透明，知道点击已经生效了。
+     */
+    private fun launch(pkg: String, text: String, openUrl: String, rule: DispatchRule?) {
+        try {
+            doLaunch(pkg, text, openUrl, rule)
+        } finally {
+            handler.postDelayed({
+                opening = false
+                removeBubble()
+            }, 400L)
+        }
+    }
+
+    /** 真正的起步；[openUrl] 可能是短链展开后的地址。 */
+    private fun doLaunch(pkg: String, text: String, openUrl: String, rule: DispatchRule?) {
+        val store = RuleStore(this)
         val intent = if (rule != null) {
             val intent = when (rule.action) {
                 DispatchRule.OPEN_SEND -> Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, url)
+                    putExtra(Intent.EXTRA_TEXT, openUrl)
                 }
 
                 DispatchRule.OPEN_SCHEME -> {
-                    val expanded = UrlUtil.expandDispatch(url, rule)
-                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(expanded.ifBlank { rule.scheme }))
+                    // 捕获组没取到时 expandDispatch 返回空串：这时不能把残废地址发出去
+                    // （得物收到空的 spuId 会自己再跳一次浏览器，看起来就是「点了没反应」），
+                    // 直接回退到当前链接，让目标应用自己决定收不收。
+                    val expanded = UrlUtil.expandDispatch(openUrl, rule, text).ifBlank { openUrl }
+                    dbg("scheme $openUrl -> $expanded")
+                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(expanded.ifBlank { rule.scheme })).apply {
+                        // http(s) 深链（得物 m.dewu.com 那类）要求 BROWSABLE 才能命中
+                        if (expanded.startsWith("http", true)) addCategory(Intent.CATEGORY_BROWSABLE)
+                    }
                 }
 
-                else -> Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                else -> {
+                    // 「直接启动」也要走链接重写：百度网盘那种规则是 action=view + 模板，
+                    // 以前这里直接用原始 http 链接，模板被忽略，网盘自然收不到、最后退回浏览器。
+                    val expanded = UrlUtil.expandDispatch(openUrl, rule, text).ifBlank { openUrl }
+                    dbg("view $openUrl -> $expanded")
+                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(expanded)).apply {
+                        if (expanded.startsWith("http", true)) addCategory(Intent.CATEGORY_BROWSABLE)
+                    }
+                }
             }
             if (rule.activity.isNotBlank() && rule.action != DispatchRule.OPEN_SEND) {
                 intent.setClassName(rule.target, rule.activity)
@@ -521,8 +676,12 @@ class BubbleOverlayService : Service() {
             }
             intent
         } else {
-            Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
-                if (pkg.isNotBlank()) setPackage(pkg)
+            // 没命中规则：只交给「真的能当浏览器」的应用。
+            // 不能拿气泡传进来的 pkg —— 那是 Xposed 侧的旧缓存目标（可能是迅雷/夸克），
+            // 规则已经关掉时它会被当成浏览器直接用，表现就是「规则关了还跳迅雷」。
+            val browser = resolveBrowserPkg(openUrl)
+            Intent(Intent.ACTION_VIEW, android.net.Uri.parse(openUrl)).apply {
+                if (browser.isNotBlank()) setPackage(browser)
             }
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -533,17 +692,78 @@ class BubbleOverlayService : Service() {
         val boost = store.loadRootBoost()
         if (boost && startViaRoot(intent)) return
 
+        // 后台服务直接 startActivity 会被系统拦掉（logcat: Abort background activity starts from <uid>）。
+        // 正常解法是 system_server 侧的放行 hook（见 CopyDirectHook#installBackgroundStartGuard）；
+        // 这里先用 PendingIntent 发一次，它带着「可见窗口时允许启动」的声明，
+        // 系统的 ALLOW_IF_VISIBLE 判定对气泡这种可见悬浮窗通常放行。
+        //
+        // 注意：不要再套一层自己的透明跳板 Activity 转发——跳板是 singleInstance 独立 task，
+        // 它 finish 掉会把刚拉起来的目标一起带走，表现就是「跳到一半又退回」，得不偿失。
+        // 有 root 就优先用 am start：HyperOS 对后台应用的 PendingIntent 有两种处理——
+        // 要么直接 CanceledException(-91)，要么「send 成功但 Activity 根本没起来」（得物就是后者），
+        // 后者在应用层无法察觉，只能靠一条可靠的通道。
+        val hasRoot = RootShell.hasRoot()
+        dbg("launch hasRoot=$hasRoot ${intent.dataString}")
+        if (hasRoot && startViaRoot(intent)) {
+            dbg("launch via root")
+            return
+        }
+        // 没有 root：临时跳板先让自己处于前台，再启动目标。
+        // HyperOS 的 wakepath 只在「调用方没有可见窗口」时才弹确认框，
+        // 跳板在前台时它直接放行（百度网盘那条已经验证过）。
+        // 实测：HyperOS 对「后台服务直接启动目标」一律吞掉（send 不报错、Activity 不出现），
+        // 但允许自己先把一个 Activity 拉到前台，再由它启动目标——此时调用方有可见窗口，
+        // wakepath 直接放行。所以跳板不是兜底，而是没有 root 时的唯一可行路径。
+        if (pendingStart(ForwardActivity.wrap(this, intent))) {
+            dbg("launch via forward")
+            return
+        }
+        if (pendingStart(intent)) {
+            dbg("launch via pendingIntent")
+            return
+        }
+
         val handler = intent.resolveActivity(packageManager)
         if (handler == null) {
+            dbg("unresolved -> browser ${intent.dataString}")
             toast("目标不收这条链接，改用浏览器")
-            openBrowser(url, boost)
+            openBrowser(openUrl, boost)
             return
         }
         runCatching { startActivity(intent) }.onFailure {
+            dbg("startActivity failed ${it.javaClass.simpleName}")
             if (boost && startViaRoot(intent)) return
             toast("启动失败 " + it.javaClass.simpleName)
-            openBrowser(url, boost)
+            openBrowser(openUrl, boost)
         }
+    }
+
+    /**
+     * 用 PendingIntent 启动目标。
+     *
+     * 后台应用直接 startActivity 会被 ActivityTaskManager 拒绝（日志 Abort background activity
+     * starts from <uid>），用户看到的就是点了没反应。PendingIntent 默认按 ALLOW_IF_VISIBLE 判定：
+     * 发起时本应用有可见窗口（我们的气泡正好可见）就放行，比走 root 或依赖系统 hook 都稳。
+     */
+    private fun pendingStart(intent: Intent): Boolean = runCatching {
+        // requestCode 每次都不同：固定 0 会复用上一次的 PendingIntent token，
+        // 第一次能起、第二次 send 到一个已结束的记录，表现成「时好时坏」。
+        val requestCode = (android.os.SystemClock.uptimeMillis() % Int.MAX_VALUE).toInt()
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val pi = if (Build.VERSION.SDK_INT >= 34) {
+            val opts = ActivityOptions.makeBasic()
+            opts.setPendingIntentBackgroundActivityStartMode(
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+            )
+            PendingIntent.getActivity(this, requestCode, intent, flags, opts.toBundle())
+        } else {
+            PendingIntent.getActivity(this, requestCode, intent, flags)
+        }
+        pi.send()
+        true
+    }.getOrElse {
+        dbg("pendingIntent failed " + it.javaClass.simpleName + " " + it.message)
+        false
     }
 
     /**
@@ -568,6 +788,10 @@ class BubbleOverlayService : Service() {
                 if (!data.isNullOrBlank()) cmd.append(" -d ").append(quote(data))
             }
         }
+        // 得物这类 http(s) 深链要求 CATEGORY_BROWSABLE，am start 不带 -c 会解析不到目标。
+        if (intent.categories?.contains(Intent.CATEGORY_BROWSABLE) == true) {
+            cmd.append(" -c android.intent.category.BROWSABLE")
+        }
         val component = intent.component
         val target = intent.`package`
         if (component != null) {
@@ -577,7 +801,7 @@ class BubbleOverlayService : Service() {
         }
         val out = RootShell.capture(cmd.toString()) ?: return false
         val ok = out.contains("Starting:") || out.contains("Warning: Activity not started")
-        if (!ok) android.util.Log.w(TAG, "am start failed: " + out.take(200))
+        dbg("am start ok=$ok :: " + out.trim().take(160))
         return ok
     }
 
@@ -637,6 +861,7 @@ class BubbleOverlayService : Service() {
 
         private const val EXTRA_PKG = "pkg"
         private const val EXTRA_URL = "url"
+        private const val EXTRA_AUTO = "auto"
 
         /**
          * 跨进程调用的入口。
@@ -645,10 +870,11 @@ class BubbleOverlayService : Service() {
          * 这样即使 app 进程刚被回收、服务刚重建也不会丢（之前 show 用静态 instance
          * 判断，进程一换就永远是 null，气泡一次都不显示）。
          */
-        fun show(context: Context, pkg: String, url: String): Boolean {
+        fun show(context: Context, pkg: String, url: String, autoOpen: Boolean = false): Boolean {
             val intent = Intent(context, BubbleOverlayService::class.java)
                 .putExtra(EXTRA_PKG, pkg)
                 .putExtra(EXTRA_URL, url)
+                .putExtra(EXTRA_AUTO, autoOpen)
             return runCatching {
                 if (instance == null) {
                     context.startForegroundService(intent)

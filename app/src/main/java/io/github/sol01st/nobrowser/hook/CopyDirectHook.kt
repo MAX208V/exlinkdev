@@ -99,13 +99,63 @@ object CopyDirectHook {
      * 参数里出现我们自己的 uid 时直接给出「允许」的答案。
      */
     private fun installBackgroundStartGuard(module: XposedModule, loader: ClassLoader) {
+        // selfUid 在 system_server 里可能返回 -1（拿不到自己的 ApplicationInfo），
+        // 以前这里直接 return，导致「hook 装了但放行逻辑一行没跑」，而且一点日志都不留。
+        // 现在 uid 只作为辅助判据，主判据是参数里的 callingPackage 包名。
         val self = selfUid(module)
-        if (self <= 0) return
+        module.log(Log.INFO, TAG, "bal guard enter self=$self")
+        var hooked = 0
+
+        // Android 14+ 把「后台能否启动 Activity」的判定收进了
+        // com.android.server.wm.BackgroundActivityStartController#checkBackgroundActivityStart，
+        // 返回内部类 BalVerdict（blocks() = mCode == 127）。
+        // 只放行「调用方是我们自己」的那一种，其它应用照旧受系统限制。
+        runCatching {
+            val cls = loader.loadClass("com.android.server.wm.BackgroundActivityStartController")
+            val verdictCls = loader.loadClass(
+                "com.android.server.wm.BackgroundActivityStartController\$BalVerdict",
+            )
+            // 用 BAL_ALLOW_VISIBLE_WINDOW(4) 而不是 ALLOW_BY_DEFAULT(1)：
+            // 实测返回 1 时系统把这次启动标成 "invisible launch"（Activity 建了但不可见），
+            // MIUI 的 wakepath 据此仍然拒绝；4 对应「调用方有可见窗口」，正是气泡的实际情况。
+            val allow = runCatching {
+                val ctor = verdictCls.getDeclaredConstructor(
+                    Int::class.javaPrimitiveType,
+                    String::class.java,
+                    Boolean::class.javaPrimitiveType,
+                ).apply { isAccessible = true }
+                ctor.newInstance(4, "BAL_ALLOW_VISIBLE_WINDOW", false)
+            }.getOrElse {
+                verdictCls.getDeclaredField("ALLOW_BY_DEFAULT").apply { isAccessible = true }.get(null)
+            } ?: return@runCatching
+            cls.declaredMethods
+                .filter { it.name == "checkBackgroundActivityStart" }
+                .forEach { m ->
+                    module.hook(m).intercept(object : XposedInterface.Hooker {
+                        override fun intercept(chain: XposedInterface.Chain): Any? {
+                            // 包名和 uid 两种判据都认：PendingIntent 场景 callingPackage 是我们，
+                            // 而 selfUid 在 system_server 里偶尔取不到（拿不到自己的 ApplicationInfo），
+                            // 只靠 uid 会静默失效，表现就是「放行 hook 装了但没用」。
+                            val ours = runCatching {
+                                chain.args.any { arg -> arg is String && arg == Constants.SELF_PACKAGE } ||
+                                    chain.args.any { arg -> arg is Int && arg == self }
+                            }.getOrDefault(false)
+                            if (ours) return allow
+                            return chain.proceed()
+                        }
+                    })
+                    hooked++
+                }
+            module.log(Log.INFO, TAG, "bal verdict hooked=$hooked self=$self")
+        }.onFailure {
+            module.log(Log.WARN, TAG, "bal verdict hook failed: ${it.javaClass.simpleName} ${it.message}")
+        }
+
+        // 旧版（Android 13 及以前）是 ActivityStarter 上的两个布尔方法，找不到就算了。
         val classes = listOf(
             "com.android.server.wm.ActivityStarter",
             "com.android.server.wm.BackgroundActivityStartController",
         )
-        var hooked = 0
         for (className in classes) {
             runCatching {
                 val cls = loader.loadClass(className)
@@ -224,10 +274,12 @@ object CopyDirectHook {
     // ---------------------------------------------------------------- 匹配与弹窗
 
     /**
-     * 从剪贴板内容里取链接。
+     * 取剪贴板原文（截断到 4KB）。
      *
-     * 分享出来的文本几乎都是「标题 + 链接」这种格式（淘宝、京东、抖音、小红书都是），
-     * 直接要求整段以 http 开头会一条都匹配不上，所以这里抓正文里的第一段 http(s) 链接。
+     * 以前这里直接把首段 http 链接抠出来，磁力和纯地址在第一步就被丢掉：
+     * 磁力不匹配 https?，地址压根没有链接，用户复制完什么都不弹。
+     * 现在把整段文本交给规则引擎，由 [UrlUtil.findUri] 判断这段文本里能认出什么链接，
+     * 文本类规则（地址、口令）也有机会匹配。
      */
     private fun textOf(value: Any?): String? = runCatching {
         val clip = value as? ClipData ?: return@runCatching null
@@ -236,8 +288,7 @@ object CopyDirectHook {
         val raw = item.text?.toString()
             ?: item.coerceToText(anyContext() ?: return@runCatching null)?.toString()
         val text = raw?.trim() ?: return@runCatching null
-        val link = Regex("https?://[^\\s\\u4e00-\\u9fa5]+").find(text)?.value ?: text
-        link.trim().takeIf { it.startsWith("http") && it.length <= 4096 }
+        if (text.isEmpty()) null else text.take(4096)
     }.getOrNull()
 
     private fun notifyClipboard(module: XposedModule, text: String?) {
@@ -325,14 +376,16 @@ object CopyDirectHook {
         )
     }
 
-    /** 配置 JSON：先 remote prefs，读不到再走 provider。 */
+    /**
+     * 配置 JSON：优先问 app 的 provider，读不到才退回 remote prefs。
+     *
+     * 反过来（remote 优先）会有两个坑：
+     *  - system_server 里 `getRemotePreferences` 根本读不到，之前整条链路因此不弹气泡；
+     *  - 就算读到了，LSPosed 的远程配置在进程内不刷新，改了规则要重启应用才生效。
+     * provider 背后是 app 自己的 SharedPreferences，保存即生效，一次 IPC 也就毫秒级。
+     */
     private fun configJson(module: XposedModule): String? {
-        val remote = runCatching {
-            module.getRemotePreferences(Constants.PREFS_NAME)
-                .getString(Constants.PREFS_KEY_RULES, null)
-        }.getOrNull()
-        if (!remote.isNullOrBlank()) return remote
-        return runCatching {
+        val viaProvider = runCatching {
             val ctx = anyContext() ?: return@runCatching null
             ctx.contentResolver
                 .call(
@@ -342,6 +395,11 @@ object CopyDirectHook {
                     null,
                 )
                 ?.getString("json")
+        }.getOrNull()
+        if (!viaProvider.isNullOrBlank()) return viaProvider
+        return runCatching {
+            module.getRemotePreferences(Constants.PREFS_NAME)
+                .getString(Constants.PREFS_KEY_RULES, null)
         }.getOrNull()
     }
 

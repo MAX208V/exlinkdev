@@ -6,6 +6,38 @@ object UrlUtil {
 
     private val URL_RE = Regex("https?://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+")
 
+    /**
+     * 文本里能认出来的链接形态：网页、磁力、迅雷、电驴，以及高德这类应用深链。
+     *
+     * 剪贴板里拿到的东西经常不是干净 URL：口令是「标题 + 短链」，磁力是 magnet:?xt= 开头，
+     * 地图分享是 androidamap://。只认 http 的话这些内容在第一步就判成「没有链接」，
+     * 后面所有规则都不会有机会执行。
+     */
+    private val URI_RE = Regex(
+        "(?i)(?:https?://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+" +
+            "|magnet:\\?[^\\s\\u4e00-\\u9fa5]+" +
+            "|thunder://[^\\s\\u4e00-\\u9fa5]+" +
+            "|ed2k://[^\\s\\u4e00-\\u9fa5]+" +
+            "|(?:androidamap|amapuri|iosamap)://[^\\s\\u4e00-\\u9fa5]+)",
+    )
+
+    /** 抽出文本里的第一种链接；磁力、深链也算。 */
+    fun findUri(text: String?): String? {
+        if (text.isNullOrBlank()) return null
+        return URI_RE.find(text)?.value?.let { trimTrailing(it) }
+    }
+
+    /** 取 scheme（小写），拿不到返回 null。 */
+    fun schemeOf(value: String): String? =
+        runCatching { Uri.parse(value).scheme }.getOrNull()?.lowercase()?.takeIf { it.isNotEmpty() }
+
+    /** 非 http(s) 的 scheme 当「主机名」用：磁力规则就可以继续用域名匹配那种写法。 */
+    private fun schemeAsHost(value: String): String? {
+        val s = schemeOf(value) ?: return null
+        return if (s == "http" || s == "https") null else s
+    }
+
+
     /** 链接尾部常见的中英文标点，提取时经常被一起带出来。 */
     private const val TRAILING = ",，.。;；、:：)）]】\"'”’ \t\r\n"
 
@@ -169,22 +201,28 @@ object UrlUtil {
     /**
      * 按分发规则表挑出这条链接的去向。
      *
+     * 输入可以是「一段文本」也可以是一条链接：这里先尝试从文本里抽出链接，
+     * 抽不到就把整段文本当成匹配对象（地址、口令这类内容本来就没有链接）。
+     *
      * 顺序即优先级：用户在界面上排在前面的规则先判。表为空返回 null，
      * 调用方据此继续走「系统浏览器」的老路径。
      *
      * @param from 触发来源，[DispatchRule.FROM_CLICK] 或 [DispatchRule.FROM_COPY]。
      */
     fun matchDispatch(
-        url: String,
+        text: String,
         rules: List<DispatchRule>,
         from: String = DispatchRule.FROM_CLICK,
     ): DispatchRule? {
         if (rules.isEmpty()) return null
+        val raw = text.trim()
+        if (raw.isEmpty()) return null
+        val uri = findUri(raw) ?: raw
         for (rule in rules) {
             if (!rule.enabled) continue
             val source = rule.source
             if (source != DispatchRule.FROM_BOTH && source != from) continue
-            if (matchesDispatch(url, rule)) return rule
+            if (matchesDispatch(raw, uri, rule)) return rule
         }
         return null
     }
@@ -192,14 +230,14 @@ object UrlUtil {
     /**
      * 一条规则可以写多行，任一行命中即算命中。
      *
-     * 域名与精确匹配还额外接受逗号/空格分隔；正则表达式只按行拆——
+     * 域名与精确匹配还额外接受逗号/空格分隔；正则与文本匹配只按行拆——
      * 正则里出现逗号或空格太正常，拆了就会把合法表达式掰坏。
      */
-    private fun matchesDispatch(url: String, rule: DispatchRule): Boolean {
+    private fun matchesDispatch(text: String, uri: String, rule: DispatchRule): Boolean {
         val patterns = rule.match
             .split('\n')
             .flatMap { line ->
-                if (rule.matchMode == DispatchRule.MATCH_REGEX) {
+                if (rule.matchMode == DispatchRule.MATCH_REGEX || rule.matchMode == DispatchRule.MATCH_TEXT) {
                     listOf(line)
                 } else {
                     line.split(',', '，', ' ', '\t', '、')
@@ -208,20 +246,28 @@ object UrlUtil {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
         if (patterns.isEmpty()) return false
-        return patterns.any { matchesOne(url, rule.matchMode, it) }
+        // 文本规则只在「这段内容里认不出链接」时生效。
+        // 否则「标题 + 短链」的口令里随便一个「号」字都会把地址规则顶到前面，
+        // 明明是得物口令却跑去高德搜了一圈。
+        if (rule.matchMode == DispatchRule.MATCH_TEXT && findUri(text) != null) return false
+        // 文本匹配看原文（地址、口令），其余模式看抽出来的链接
+        val subject = if (rule.matchMode == DispatchRule.MATCH_TEXT) text else uri
+        return patterns.any { matchesOne(subject, rule.matchMode, it) }
     }
 
-    private fun matchesOne(url: String, mode: String, pattern: String): Boolean {
+    private fun matchesOne(value: String, mode: String, pattern: String): Boolean {
         return when (mode) {
             DispatchRule.MATCH_EXACT ->
-                trimTrailing(url).equals(trimTrailing(pattern), ignoreCase = true)
+                trimTrailing(value).equals(trimTrailing(pattern), ignoreCase = true)
 
-            DispatchRule.MATCH_REGEX ->
-                runCatching { Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(url) }
+            DispatchRule.MATCH_REGEX, DispatchRule.MATCH_TEXT ->
+                runCatching { Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(value) }
                     .getOrDefault(false)
 
             else -> {
-                val host = hostOf(url) ?: return false
+                // 磁力这类 opaque URI 没有 host，退化成用 scheme 当主机名，
+                // 于是「匹配内容写 magnet」就能命中 magnet:?xt=...
+                val host = hostOf(value) ?: schemeAsHost(value) ?: return false
                 var p = pattern.lowercase().removePrefix("http://").removePrefix("https://")
                 val exact = p.startsWith(EXACT_PREFIX)
                 if (exact) p = p.substring(1)
@@ -231,6 +277,7 @@ object UrlUtil {
             }
         }
     }
+
 
     /**
      * 按规则改写链接：先正则提取，再套模板。
@@ -243,25 +290,48 @@ object UrlUtil {
      *
      * 点击链路和复制气泡链路都走这里，避免两边读不同字段（历史上点击读 scheme、复制读 template，
      * 结果同一条规则在复制时永远退回原始 http 链接，表现成「点了能跳、复制只开浏览器」）。
+     *
+     * @param text 原始文本（可能是「口令 + 链接」）。模板里的 {text} 用它填充，
+     *             捕获组也优先在它上面匹配，这样短链展开前后都能取出该取的参数。
+     * @return 展开后的地址；**捕获组取不到时返回空串**，调用方据此回退，
+     *         避免把 spuId= 这种残缺地址交给目标应用（得物会自己再跳一次浏览器）。
      */
-    fun expandDispatch(url: String, rule: DispatchRule): String {
-        var current = url
-        if (rule.extract.isNotBlank()) {
-            val match = runCatching { Regex(rule.extract).find(current) }.getOrNull()
-            if (match != null) {
-                current = if (match.groupValues.size > 1) match.groupValues[1] else match.value
-            }
-        }
+    fun expandDispatch(url: String, rule: DispatchRule, text: String = url): String {
         // scheme 是 UI 里编辑的那个字段，template 是旧字段；两个都认，优先 template
         val tpl = if (rule.template.isNotBlank()) rule.template else rule.scheme
         if (tpl.isNotBlank()) {
             // 幂等：url 已经是本模板展开后的结果就原样返回。
             // 没有这层判断时，点击链路会展开两次——最终地址被当成「原始链接」
             // 又塞回一次模板参数，出现 taobao://...h5Url=taobao%3A%2F%2F... 这种嵌套。
-            if (alreadyExpanded(current, tpl)) return current
-            current = fillTemplate(tpl, current, rule.extract)
+            if (alreadyExpanded(url, tpl)) return url
+            // 模板里写了 {1}..{9} 但正则一个都没匹配上时，填出来的是「https://…?id=」这类残废地址。
+            // 交出去只会让目标应用自己判无效再转浏览器，不如让调用方走兜底。
+            if (!groupsAvailable(tpl, rule.extract, text, url)) return ""
+            // 关键：{1}..{9} 必须用「原始 url」去匹配 extract。
+            // 之前先把 url 换成了捕获组里的片段再填模板，此时 extract 再也匹配不上，
+            // {1} 全被替换成空串，bilibili://video/{1} 就成了 bilibili://video/，
+            // B站打开后自然落在首页。
+            return fillTemplate(tpl, url, rule.extract, text).ifBlank { url }
         }
-        return current.ifBlank { url }
+        if (rule.extract.isNotBlank()) {
+            val match = findExtract(rule.extract, text) ?: findExtract(rule.extract, url)
+            if (match != null) {
+                return if (match.groupValues.size > 1) match.groupValues[1] else match.value
+            }
+        }
+        return url
+    }
+
+    private val GROUP_RE = Regex("\\{[1-9]\\}")
+
+    private fun findExtract(pattern: String, value: String): MatchResult? =
+        runCatching { Regex(pattern).find(value) }.getOrNull()
+
+    /** 模板要用捕获组时，必须至少能匹配上一次，否则展开结果是残废地址。 */
+    internal fun groupsAvailable(tpl: String, extract: String, text: String, url: String): Boolean {
+        if (!GROUP_RE.containsMatchIn(tpl)) return true
+        if (extract.isBlank()) return false
+        return findExtract(extract, text) != null || findExtract(extract, url) != null
     }
 
     /** url 是否已经是 [template] 展开后的形态（按模板的固定前缀判断）。 */
@@ -271,19 +341,30 @@ object UrlUtil {
         return url.startsWith(prefix, ignoreCase = true)
     }
 
-    /** 把模板里的占位符换成实际值；取不到的变量替换成空串而不是保留原样。 */
-    fun fillTemplate(template: String, url: String, extractPattern: String = ""): String {
+    /**
+     * 把模板里的占位符换成实际值；取不到的变量替换成空串而不是保留原样。
+     *
+     * 变量：{url} {url_enc} {scheme} {host} {path} {query} {text} {text_enc} {1}..{9}
+     * {text} / {text_enc} 用于「文本类规则」——比如把一段地址塞进高德 keywordNavi。
+     */
+    fun fillTemplate(
+        template: String,
+        url: String,
+        extractPattern: String = "",
+        text: String = url,
+    ): String {
         val uri = runCatching { Uri.parse(url) }.getOrNull()
         val groups = if (extractPattern.isNotBlank()) {
-            runCatching { Regex(extractPattern).find(url) }.getOrNull()?.groupValues ?: emptyList()
+            (findExtract(extractPattern, text) ?: findExtract(extractPattern, url))?.groupValues
+                ?: emptyList()
         } else {
             emptyList()
         }
         var out = template
-            .replace("{url_enc}", runCatching {
-                java.net.URLEncoder.encode(url, "UTF-8")
-            }.getOrDefault(url))
+            .replace("{url_enc}", encode(url))
+            .replace("{text_enc}", encode(text))
             .replace("{url}", url)
+            .replace("{text}", text)
             .replace("{scheme}", uri?.scheme ?: "")
             .replace("{host}", uri?.host ?: "")
             .replace("{path}", uri?.path ?: "")
@@ -292,12 +373,20 @@ object UrlUtil {
         return out
     }
 
+    private fun encode(value: String): String =
+        runCatching { java.net.URLEncoder.encode(value, "UTF-8") }.getOrDefault(value)
+
+
     /**
-     * 跟随 302 拿到真实地址（短链展开）。
+     * 跟随跳转拿到真实地址（短链展开）。
+     *
+     * 得物 dw4.co 这类短链是「302 → 另一个域名 301 → 200」两跳，而且末跳有时给的是
+     * HTML 里的 meta refresh / JS 跳转，所以除了 3xx 的 Location 还要读一小段正文兜底。
      *
      * 这是**阻塞网络调用**，只能放在后台线程；失败或超时就返回原链接，绝不抛异常。
      */
-    fun followRedirects(url: String, maxHops: Int = 3, timeoutMs: Int = 3000): String {
+    fun followRedirects(url: String, maxHops: Int = 5, timeoutMs: Int = 3000): String {
+        if (!url.startsWith("http", ignoreCase = true)) return url
         var current = url
         var hops = 0
         while (hops < maxHops) {
@@ -314,14 +403,30 @@ object UrlUtil {
                     )
                 }
             }.getOrNull() ?: return current
+            var next: String? = null
             try {
                 val code = conn.responseCode
-                if (code !in 300..399) return current
-                val location = conn.getHeaderField("Location") ?: return current
-                val next = runCatching {
-                    java.net.URL(java.net.URL(current), location).toString()
-                }.getOrNull() ?: return current
-                if (!next.startsWith("http", ignoreCase = true)) return current
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location")
+                    if (location != null) {
+                        next = runCatching {
+                            java.net.URL(java.net.URL(current), location).toString()
+                        }.getOrNull()
+                    }
+                } else if (code == 200 && hops < maxHops - 1) {
+                    // 有些短链服务直接回 200 + 页面内跳转，正文里读一小段就够判断
+                    val body = runCatching {
+                        conn.inputStream.bufferedReader().use { r ->
+                            val buf = CharArray(8192)
+                            val n = r.read(buf)
+                            if (n > 0) String(buf, 0, n) else ""
+                        }
+                    }.getOrDefault("")
+                    next = parseHtmlRedirect(body)
+                }
+                if (next == null || !next.startsWith("http", ignoreCase = true) || next == current) {
+                    return current
+                }
                 current = next
             } catch (_: Throwable) {
                 return current
@@ -331,5 +436,20 @@ object UrlUtil {
             hops++
         }
         return current
+    }
+
+    private val META_REFRESH_RE = Regex(
+        "(?i)<meta[^>]*http-equiv\\s*=\\s*[\"']?refresh[\"']?[^>]*content\\s*=\\s*[\"'][^\"']*url\\s*=\\s*([^\"'\\s>]+)",
+    )
+    private val JS_LOCATION_RE = Regex(
+        "(?i)(?:window\\.)?location(?:\\.href)?\\s*=\\s*[\"'](https?://[^\"']+)[\"']",
+    )
+
+    /** 从 HTML 里找 meta refresh / location 跳转目标。 */
+    private fun parseHtmlRedirect(html: String): String? {
+        if (html.isEmpty()) return null
+        META_REFRESH_RE.find(html)?.groupValues?.getOrNull(1)?.let { return it }
+        JS_LOCATION_RE.find(html)?.groupValues?.getOrNull(1)?.let { return it }
+        return null
     }
 }

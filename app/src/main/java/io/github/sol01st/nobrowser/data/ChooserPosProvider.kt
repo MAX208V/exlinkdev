@@ -95,8 +95,10 @@ class ChooserPosProvider : ContentProvider() {
             // 复制气泡：Xposed 侧命中规则后调这里，让常驻服务显示自绘悬浮窗。
             // 三个触发源（系统通道 / 应用通道 / 历史遗留）可能同时到达，这里做主进程统一去重。
             METHOD_SHOW -> {
-                val url = extras?.getString("url")
-                val pkg = extras?.getString("pkg") ?: ""
+                // 诊断用：`content call --arg "url|pkg"` 也能触发，省去 --extra 里冒号转义的麻烦
+                val url = extras?.getString("url") ?: arg?.substringBefore('|')?.takeIf { it.isNotBlank() }
+                val pkg = extras?.getString("pkg") ?: arg?.substringAfter('|', "") ?: ""
+                val auto = extras?.getBoolean("auto", false) ?: false
                 val now = System.currentTimeMillis()
                 if (url.isNullOrBlank()) {
                     Bundle().apply { putBoolean(KEY_OK, false) }
@@ -105,7 +107,7 @@ class ChooserPosProvider : ContentProvider() {
                 } else {
                     lastShowUrl = url
                     lastShowAt = now
-                    val ok = BubbleOverlayService.show(ctx, pkg, url)
+                    val ok = BubbleOverlayService.show(ctx, pkg, url, auto)
                     Bundle().apply { putBoolean(KEY_OK, ok) }
                 }
             }

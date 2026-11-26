@@ -97,6 +97,7 @@ private fun actionLabel(action: String): String = when (action) {
 private fun matchLabel(mode: String): String = when (mode) {
     DispatchRule.MATCH_EXACT -> "精确匹配"
     DispatchRule.MATCH_REGEX -> "正则表达式"
+    DispatchRule.MATCH_TEXT -> "文本匹配"
     else -> "域名匹配"
 }
 
@@ -114,6 +115,7 @@ private fun actionDescription(action: String): String = when (action) {
 private fun matchDescription(mode: String): String = when (mode) {
     DispatchRule.MATCH_EXACT -> "整条链接完全一致才命中"
     DispatchRule.MATCH_REGEX -> "按正则表达式匹配完整链接"
+    DispatchRule.MATCH_TEXT -> "对整段复制内容做正则；内容里没有链接时才生效，适合地址这类纯文本"
     else -> "按域名匹配，子域名一并命中；多个用空格分隔"
 }
 
@@ -622,11 +624,12 @@ private fun DispatchEditScreen(
         DispatchRule.OPEN_SCHEME,
         DispatchRule.OPEN_COPY,
     )
-    val matchItems = listOf("域名匹配", "精确匹配", "正则表达式")
+    val matchItems = listOf("域名匹配", "精确匹配", "正则表达式", "文本匹配")
     val matchValues = listOf(
         DispatchRule.MATCH_HOST,
         DispatchRule.MATCH_EXACT,
         DispatchRule.MATCH_REGEX,
+        DispatchRule.MATCH_TEXT,
     )
 
     fun submit() {
@@ -711,11 +714,13 @@ private fun DispatchEditScreen(
                         onValueChange = { rule = rule.copy(match = it) },
                         label = when (rule.matchMode) {
                             DispatchRule.MATCH_REGEX -> "输入正则表达式"
+                            DispatchRule.MATCH_TEXT -> "输入文本正则，例如 省|市|区|路|号"
                             DispatchRule.MATCH_EXACT -> "输入完整链接，多个用空格分隔"
                             else -> "输入域名或关键词，多个用空格分隔"
                         },
                         useLabelAsPlaceholder = true,
-                        singleLine = rule.matchMode != DispatchRule.MATCH_REGEX,
+                        singleLine = rule.matchMode != DispatchRule.MATCH_REGEX &&
+                            rule.matchMode != DispatchRule.MATCH_TEXT,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(6.dp))
@@ -763,13 +768,23 @@ private fun DispatchEditScreen(
                     },
                     backdrop = LocalGlassBackdrop.current,
                     onSelectedIndexChange = { picked ->
-                        rule = rule.copy(
-                            source = when (picked) {
-                                1 -> DispatchRule.FROM_CLICK
-                                2 -> DispatchRule.FROM_COPY
-                                else -> DispatchRule.FROM_BOTH
+                        val src = when (picked) {
+                            1 -> DispatchRule.FROM_CLICK
+                            2 -> DispatchRule.FROM_COPY
+                            else -> DispatchRule.FROM_BOTH
+                        }
+                        rule = rule.copy(source = src)
+                        // 两条链路的生效时机不一样：复制是主进程实时读配置，点击走被接管
+                        // 应用里的 hook，读的是那份缓存。直接说明，省得以为设置没保存。
+                        android.widget.Toast.makeText(
+                            context,
+                            when (src) {
+                                DispatchRule.FROM_COPY -> "复制规则立即生效"
+                                DispatchRule.FROM_CLICK -> "点击规则要把被接管的应用关掉重开后才生效"
+                                else -> "复制立即生效；点击要把被接管的应用关掉重开后才生效"
                             },
-                        )
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
                     },
                 )
                 GroupDivider()
@@ -1280,17 +1295,20 @@ private fun TestDialog(
                 "执行测试",
                 primary = true,
                 onClick = {
-                    val url = UrlUtil.normalize(input.trim())
+                    // 输入可以是链接，也可以是一段地址/口令（文本规则据此匹配）
+                    val raw = input.trim()
                     result = when {
-                        url == null -> "未识别到有效链接"
+                        raw.isEmpty() -> "先输入链接或一段文本"
                         rules.isEmpty() -> "当前没有启用中的规则，将交由系统浏览器打开"
                         else -> {
-                            val hit = UrlUtil.matchDispatch(url, rules, DispatchRule.FROM_CLICK)
+                            val hit = UrlUtil.matchDispatch(raw, rules, DispatchRule.FROM_CLICK)
                             if (hit == null) {
                                 "未命中：该链接将交由系统浏览器打开"
                             } else {
                                 val label = names[hit.target] ?: hit.target
-                                val finalUrl = UrlUtil.expandDispatch(url, hit)
+                                val finalUrl = UrlUtil.expandDispatch(raw, hit).ifBlank {
+                                    "（提示：规则要求的字段没提取到，实际会回退原链接）"
+                                }
                                 "命中 → ${actionLabel(hit.action)}｜${label}\n最终链接：${finalUrl}"
                             }
                         }

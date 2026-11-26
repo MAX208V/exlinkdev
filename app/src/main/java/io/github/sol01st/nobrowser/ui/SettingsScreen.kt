@@ -26,6 +26,7 @@ import io.github.sol01st.nobrowser.core.TargetApp
 import io.github.sol01st.nobrowser.data.BubbleOverlayService
 import io.github.sol01st.nobrowser.data.KeepAlive
 import io.github.sol01st.nobrowser.data.LauncherIconManager
+import io.github.sol01st.nobrowser.data.RootShell
 import io.github.sol01st.nobrowser.data.RuleStore
 import io.github.sol01st.nobrowser.data.ScopeManager
 import io.github.sol01st.nobrowser.data.ThemePrefs
@@ -85,7 +86,23 @@ fun SettingsScreen(
             val json = store.exportJson(store.load())
             withContext(Dispatchers.IO) { ScopeManager.publishConfig(context, json) }
         }
-        toast(if (enabled) "已开启；首次点气泡会请求 root 授权" else "已关闭，不再使用 su")
+        if (!enabled) {
+            toast("已关闭，不再使用 su")
+            return
+        }
+        // 打开时就地探测一次，让 KernelSU/Magisk 的授权框在界面上弹出来；
+        // 等用户点气泡时才第一次请求的话，框多半看不到还会超时，表现成「开了也没用」。
+        toast("正在请求 root 授权…")
+        configScope.launch {
+            val ok = withContext(Dispatchers.IO) { RootShell.hasRoot(refresh = true) }
+            toast(
+                if (ok) {
+                    "已获得 root，气泡会走 am start 启动"
+                } else {
+                    "未获得 root：请在 KernelSU 里把「ExLink」设为允许后再打开本开关"
+                },
+            )
+        }
     }
 
     // 保活两项都是「系统状态」而不是本地开关：点开关只是跳系统页，回到前台再读真实值。

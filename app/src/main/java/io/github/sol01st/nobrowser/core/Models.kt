@@ -193,6 +193,14 @@ data class DispatchRule(
         /** 正则表达式。 */
         const val MATCH_REGEX = "regex"
 
+        /**
+         * 文本匹配：直接对整段剪贴板文本做正则。
+         *
+         * 地址、口令这类内容本身没有「链接」，域名匹配无从下手；
+         * 用它配合 scheme 模板（androidamap://keywordNavi?keyword={text_enc}）就能把一段地址交给高德。
+         */
+        const val MATCH_TEXT = "text"
+
         /** 用目标应用直接打开这条链接。 */
         const val OPEN_VIEW = "view"
 
@@ -390,7 +398,9 @@ object RulesCodec {
                 if (rule.target.isBlank()) continue
                 // 非正则模式下换行没有意义：统一成空格，
                 // 否则单行的匹配内容输入框只会显示第一行，看着像丢了数据
-                if (rule.matchMode != DispatchRule.MATCH_REGEX) {
+                if (rule.matchMode != DispatchRule.MATCH_REGEX &&
+                    rule.matchMode != DispatchRule.MATCH_TEXT
+                ) {
                     rule.match = rule.match.replace(Regex("[\\r\\n]+"), " ").trim()
                 }
                 out.add(rule)
