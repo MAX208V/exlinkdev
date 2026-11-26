@@ -1,6 +1,6 @@
 id=io.github.sol01st.nobrowser
 name=不用内置浏览器打开
-version=5.0.4
-versionCode=36
+version=5.0.5
+versionCode=37
 author=大肥鱼
 description=点击应用内链接选择是否用内置浏览器打开
