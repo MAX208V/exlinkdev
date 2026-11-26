@@ -104,6 +104,8 @@ object CopyDirectHook {
             if (cue == null) continue
             val url = intentUrlOf(cue) ?: continue
             val rule = UrlUtil.matchDispatch(url, settings.rules, DispatchRule.FROM_COPY) ?: continue
+            // 先按设置把官方那条的浏览器换掉（只动 targetPackage 是小米浏览器的 cue）
+            rewriteOfficialBrowser(module, cue, settings)
             if (officialTarget(cue) == rule.target) {
                 module.log(Log.INFO, TAG, "official bubble already targets " + rule.target)
                 continue
@@ -118,6 +120,60 @@ object CopyDirectHook {
             inserting.set(false)
         }
     }
+
+    /**
+     * 只改「打开网址」这条能力。
+     *
+     * 系统里那条气泡的文字和图标来自 cue 自己（targetPackage = com.android.browser），
+     * 光在点击层换浏览器，用户看到的还是「在小米浏览器中打开」。这里把标题、图标、
+     * intentUri 的 package 一起换掉，气泡就成了「在 Via 中打开」+ Via 图标。
+     *
+     * 其他能力（获取应用、拨号、短信、网盘…）的 targetPackage 不是浏览器，天然不受影响。
+     */
+    private fun rewriteOfficialBrowser(module: XposedModule, cue: Any, settings: Settings) {
+        if (!settings.fixBrowser) return
+        val browser = settings.browserPkg.ifBlank { defaultBrowser() }
+        if (browser.isBlank() || browser == Constants.XIAOMI_BROWSER) return
+        if (officialTarget(cue) != Constants.XIAOMI_BROWSER) return
+        val label = appLabel(browser) ?: return
+        runCatching {
+            val display = cue.javaClass.getDeclaredField("display")
+                .apply { isAccessible = true }.get(cue) ?: return
+            display.javaClass.getField("targetPackage").set(display, browser)
+
+            val brief = display.javaClass.getField("briefCard").get(display) ?: return
+            brief.javaClass.getField("title").get(brief)?.let {
+                it.javaClass.getField("text").set(it, "在" + label + "中打开")
+            }
+            val icon = brief.javaClass.getField("startIcon").get(brief)
+            if (icon != null) {
+                icon.javaClass.getField("type").set(icon, "application")
+                icon.javaClass.getField("value").set(icon, browser)
+            }
+
+            val actions = cue.javaClass.getDeclaredField("actions")
+                .apply { isAccessible = true }.get(cue) as? List<*> ?: return
+            val item = actions.firstOrNull() ?: return
+            val input = call(call(item, "get", "input") ?: return, "getAsJsonObject") ?: return
+            val inObj = call(call(input, "get", "in") ?: return, "getAsJsonObject") ?: return
+            val old = call(call(inObj, "get", "intentUri") ?: return, "getAsString") as? String
+                ?: return
+            if (!old.contains("package=")) return
+            // 只替换 package，launchFlags / S.open_source 必须原样保留
+            call(
+                inObj,
+                "addProperty",
+                "intentUri",
+                old.replace(Regex("package=[^;]+"), "package=" + browser),
+            )
+            module.log(Log.INFO, TAG, "official browser -> " + browser)
+        }.onFailure { module.log(Log.WARN, TAG, "rewrite browser failed: $it") }
+    }
+
+    private fun appLabel(pkg: String): String? = runCatching {
+        val pm = currentApplication()?.packageManager ?: return@runCatching null
+        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+    }.getOrNull()
 
     /** 从 cue.actions[0].input.in.intentUri 里取原始链接。 */
     private fun intentUrlOf(cue: Any): String? = runCatching {
@@ -252,9 +308,15 @@ object CopyDirectHook {
         dragAttached[view] = true
 
         val saved = readBubbleOffset()
-        view.translationX = saved.first
+        view.translationX = 0f
         view.translationY = saved.second
         attachDrag(module, view)
+        module.log(
+            Log.INFO,
+            TAG,
+            "drag attached: cue=" + cueId.takeLast(18) + " y=" + saved.second.toInt() +
+                " view=" + view.javaClass.simpleName,
+        )
     }
 
     private fun attachDrag(module: XposedModule, view: android.view.View) {
@@ -291,8 +353,7 @@ object CopyDirectHook {
                     }
                     dragging = true
                     val metrics = v.resources.displayMetrics
-                    v.translationX = (baseX + ev.rawX - downX)
-                        .coerceIn(-metrics.widthPixels.toFloat(), metrics.widthPixels.toFloat())
+                    // 只允许上下移动：水平位置由系统排版决定，左右拖会和相邻气泡重叠
                     v.translationY = (baseY + ev.rawY - downY)
                         .coerceIn(-metrics.heightPixels.toFloat(), metrics.heightPixels.toFloat())
                     true

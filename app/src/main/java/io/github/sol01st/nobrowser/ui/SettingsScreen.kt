@@ -23,7 +23,6 @@ import androidx.compose.ui.unit.dp
 import io.github.sol01st.nobrowser.BuildConfig
 import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.TargetApp
-import io.github.sol01st.nobrowser.data.BrowserApps
 import io.github.sol01st.nobrowser.data.KeepAlive
 import io.github.sol01st.nobrowser.data.LauncherIconManager
 import io.github.sol01st.nobrowser.data.RuleStore
@@ -72,23 +71,13 @@ fun SettingsScreen(
     val backupCount = remember { store.backups().size }
 
     // ===== 复制直达 =====
-    // 官方气泡写死 com.android.browser，这里允许换成系统默认或指定浏览器。
-    val browserApps = remember { BrowserApps.load(context) }
+    // 官方气泡写死 com.android.browser，这里改成跟随系统默认浏览器。
     var fixBrowser by remember { mutableStateOf(store.loadFixBrowser()) }
-    var browserPkg by remember { mutableStateOf(store.loadBrowserPkg()) }
-    val browserLabels = remember(browserApps) {
-        listOf("跟随系统默认") + browserApps.map { it.label }
-    }
-    val browserIndex = remember(browserApps, browserPkg) {
-        val found = browserApps.indexOfFirst { it.packageName == browserPkg }
-        if (found >= 0) found + 1 else 0
-    }
     val configScope = rememberCoroutineScope()
 
-    fun persistBrowser(fix: Boolean, pkg: String) {
+    fun persistBrowser(fix: Boolean) {
         fixBrowser = fix
-        browserPkg = pkg
-        store.saveBrowserFix(fix, pkg)
+        store.saveBrowserFix(fix, "")
         configScope.launch {
             val json = store.exportJson(store.load())
             val ok = withContext(Dispatchers.IO) { ScopeManager.publishConfig(context, json) }
@@ -233,29 +222,18 @@ fun SettingsScreen(
                 GroupCard {
                     BasicComponent(
                         title = "修改复制直达使用的浏览器",
-                        summary = "系统默认写死用小米浏览器打开；开启后改用系统默认或下面选定的浏览器",
+                        summary = "把「打开网址」气泡里写死的小米浏览器换成系统默认浏览器",
                         endActions = {
                             Switch(
                                 checked = fixBrowser,
-                                onCheckedChange = { persistBrowser(it, browserPkg) },
+                                onCheckedChange = { persistBrowser(it) },
                             )
-                        },
-                    )
-                    GroupDivider()
-                    GlassDropdownPreference(
-                        title = "选择打开的浏览器",
-                        items = browserLabels,
-                        selectedIndex = browserIndex,
-                        backdrop = LocalGlassBackdrop.current,
-                        onSelectedIndexChange = { index ->
-                            val pkg = browserApps.getOrNull(index - 1)?.packageName ?: ""
-                            persistBrowser(fixBrowser, pkg)
                         },
                     )
                     GroupDivider()
                     BasicComponent(
                         title = "气泡位置复位",
-                        summary = "把「打开 XX」那条气泡的拖动位置恢复默认",
+                        summary = "把「打开 XX」那条气泡的上下拖动位置恢复默认",
                         onClick = {
                             runCatching {
                                 val extras = android.os.Bundle().apply { putString("pos", "0,0") }
