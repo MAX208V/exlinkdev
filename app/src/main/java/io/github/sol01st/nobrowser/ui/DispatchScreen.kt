@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import io.github.sol01st.nobrowser.core.DispatchRule
 import io.github.sol01st.nobrowser.core.UrlUtil
 import io.github.sol01st.nobrowser.data.CloudRules
+import io.github.sol01st.nobrowser.data.RuleInstaller
 import io.github.sol01st.nobrowser.data.InstalledApps
 import io.github.sol01st.nobrowser.data.RuleStore
 import io.github.sol01st.nobrowser.data.ScopeManager
@@ -193,8 +194,17 @@ fun DispatchScreen(
                 if (list.isEmpty()) {
                     HintState.show("文件里没有可用的规则")
                 } else {
-                    commit((rules + list).toMutableList())
-                    HintState.show("已导入 ${list.size} 条规则")
+                    // 按本机安装情况自动开关：没装的应用导入后默认关闭
+                    val adjusted = RuleInstaller.adjust(context, list)
+                    commit((rules + adjusted).toMutableList())
+                    val off = adjusted.count { !it.enabled }
+                    HintState.show(
+                        if (off > 0) {
+                            "已导入 ${adjusted.size} 条，$off 条目标应用未安装，已关闭"
+                        } else {
+                            "已导入 ${adjusted.size} 条规则"
+                        },
+                    )
                 }
             }.onFailure { HintState.show("导入失败：${it.message ?: it.javaClass.simpleName}") }
         }
@@ -323,9 +333,17 @@ fun DispatchScreen(
         CloudImportDialog(
             onDismiss = { cloudOpen = false },
             onImport = { imported ->
-                commit((rules + imported).toMutableList())
+                val adjusted = RuleInstaller.adjust(context, imported)
+                commit((rules + adjusted).toMutableList())
                 cloudOpen = false
-                HintState.show("已导入 ${imported.size} 条规则")
+                val off = adjusted.count { !it.enabled }
+                HintState.show(
+                    if (off > 0) {
+                        "已导入 ${adjusted.size} 条，$off 条目标应用未安装，已关闭"
+                    } else {
+                        "已导入 ${adjusted.size} 条规则"
+                    },
+                )
             },
         )
     }
