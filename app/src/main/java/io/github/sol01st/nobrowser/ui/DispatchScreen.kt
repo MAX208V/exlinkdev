@@ -7,6 +7,7 @@ import top.yukonga.miuix.kmp.basic.SearchBar
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.shadow
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -50,6 +51,12 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -605,6 +612,15 @@ private fun DispatchEditScreen(
     var entryOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    // 自检用的示例链接：默认拿剪贴板里能认出来的那条，用户也可以自己改
+    var sample by remember {
+        mutableStateOf(
+            runCatching {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                UrlUtil.findUri(cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()).orEmpty()
+            }.getOrDefault(""),
+        )
+    }
     // 目标应用一换就重新探测，结果很少，直接同步查
     val entries = remember(rule.target) { probeEntries(context, rule.target) }
     var rewriteOpen by remember {
@@ -616,6 +632,21 @@ private fun DispatchEditScreen(
 
     val scrollBehavior = MiuixScrollBehavior()
     val scroll = rememberScrollState()
+
+    // 自检框自己记焦点：键盘弹起后 Compose 只把它贴到视口底边，
+    // 下面那两行结果照样会被键盘盖住，这里再往上顶一段把它带出来
+    val sampleInteraction = remember { MutableInteractionSource() }
+    val sampleFocused by sampleInteraction.collectIsFocusedAsState()
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    LaunchedEffect(sampleFocused, imeVisible) {
+        if (sampleFocused && imeVisible) {
+            delay(180)
+            val extra = (170 * density.density).toInt()
+            val target = (scroll.value + extra).coerceAtMost(scroll.maxValue)
+            if (target > scroll.value) scroll.animateScrollTo(target)
+        }
+    }
 
     val actionItems = listOf("直接启动", "分享方式", "自定义 Scheme", "复制后启动")
     val actionValues = listOf(
@@ -633,9 +664,11 @@ private fun DispatchEditScreen(
     )
 
     fun submit() {
+        val check = matchCheck(rule.match, rule.matchMode)
         when {
             rule.target.isBlank() -> HintState.show("请先选择目标应用")
             rule.match.isBlank() -> HintState.show("请填写匹配内容")
+            !check.ok -> HintState.show(check.message)
             else -> onSave(rule)
         }
     }
@@ -644,6 +677,8 @@ private fun DispatchEditScreen(
         title = if (isNew) "新增规则" else "编辑规则",
         largeTitle = if (isNew) "新增规则" else "编辑规则",
         scrollBehavior = scrollBehavior,
+        // 这一页全是输入框，键盘弹起时必须让出高度，否则最后一个框（保存前自检）会被盖住
+        imeAware = true,
         navigationIcon = {
             GlassIconButton(onClick = onCancel) {
                 Icon(Icons.Default.ArrowBack, contentDescription = "返回")
@@ -724,9 +759,30 @@ private fun DispatchEditScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(6.dp))
+                    val check = matchCheck(rule.match, rule.matchMode)
+                    AppText(
+                        if (check.ok) "✓ ${check.message}" else "✗ ${check.message}",
+                        fontSize = 12.sp,
+                        color = if (check.ok) {
+                            MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        } else {
+                            Color(0xFFD9534F)
+                        },
+                    )
+                    val sug = check.suggest
+                    if (sug != null && sug != rule.match) {
+                        Spacer(Modifier.height(4.dp))
+                        AppText(
+                            "点这里换成 $sug",
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { rule = rule.copy(match = sug) },
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
                     AppText(
                         matchDescription(rule.matchMode),
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                 }
@@ -878,6 +934,47 @@ private fun DispatchEditScreen(
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                     }
+                }
+            }
+
+            SmallTitle("保存前自检")
+            GroupCard {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    TextField(
+                        value = sample,
+                        onValueChange = { sample = it },
+                        label = "粘一条真实链接试试",
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                        interactionSource = sampleInteraction,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val targetLabel = if (rule.target.isBlank()) {
+                        "（还没选目标应用）"
+                    } else {
+                        remember(rule.target) {
+                            runCatching {
+                                context.packageManager.getApplicationLabel(
+                                    context.packageManager.getApplicationInfo(rule.target, 0),
+                                ).toString()
+                            }.getOrDefault(rule.target)
+                        }
+                    }
+                    val inScope = remember(rule.target) { ScopeManager.readScope()?.contains(rule.target) }
+                    val self = selfCheck(sample, rule, targetLabel, inScope)
+                    AppText(
+                        (if (self.ok) "✓ " else "✗ ") + self.title,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (self.ok) MiuixTheme.colorScheme.primary else Color(0xFFD9534F),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    AppText(
+                        self.detail,
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
                 }
             }
 
@@ -1307,4 +1404,77 @@ private fun TestDialog(
             )
         }
     }
+}
+
+/** 匹配栏的即时校验结果：ok=false 时把问题直接写出来，别等保存完才发现永远不命中。 */
+private data class MatchCheck(
+    val ok: Boolean,
+    val message: String,
+    /** 建议值：用户贴了整条链接时，一键换成纯域名。 */
+    val suggest: String? = null,
+)
+
+private fun matchCheck(match: String, mode: String): MatchCheck {
+    val v = match.trim()
+    if (v.isEmpty()) {
+        return MatchCheck(false, "这一栏决定什么样的链接会被接住，先填一个试试")
+    }
+    if (mode == DispatchRule.MATCH_REGEX || mode == DispatchRule.MATCH_TEXT) {
+        val err = runCatching { Regex(v) }.exceptionOrNull()
+        return if (err == null) {
+            MatchCheck(true, "正则语法正确，保存后立即生效")
+        } else {
+            MatchCheck(false, "正则语法错误：" + (err.message ?: "无法编译").take(80))
+        }
+    }
+    val first = v.substringBefore(' ').trim()
+    val host = UrlUtil.hostOf(first)
+    if (mode == DispatchRule.MATCH_HOST) {
+        if (first.contains("://") && !host.isNullOrBlank()) {
+            return MatchCheck(true, "这是整条链接，域名是 $host", suggest = host)
+        }
+        if (host.isNullOrBlank() && v.contains('/')) {
+            return MatchCheck(false, "域名匹配只比域名，带 / 路径不会命中；只写主机名即可")
+        }
+        return MatchCheck(true, "保存后立即生效")
+    }
+    return MatchCheck(true, "保存后立即生效")
+}
+
+/** 保存前自检：用一条真实链接走完整匹配，把「会不会命中、最后交给谁」当场说清楚。 */
+private data class SelfCheck(val ok: Boolean, val title: String, val detail: String)
+
+private fun selfCheck(sample: String, rule: DispatchRule, targetLabel: String, inScope: Boolean?): SelfCheck {
+    val text = sample.trim()
+    if (text.isEmpty()) {
+        return SelfCheck(false, "还没有示例链接", "复制一条准备测试的链接，粘到上面，这里会告诉你它会不会命中")
+    }
+    if (rule.target.isBlank()) {
+        return SelfCheck(false, "还没选目标应用", "先在上面选一个目标应用，自检才有意义")
+    }
+    val from = if (rule.source == DispatchRule.FROM_CLICK) DispatchRule.FROM_CLICK else DispatchRule.FROM_COPY
+    val hit = UrlUtil.matchDispatch(text, listOf(rule.copy(enabled = true)), from)
+    if (hit == null) {
+        return SelfCheck(
+            false,
+            "这条规则接不住它",
+            when (rule.matchMode) {
+                DispatchRule.MATCH_HOST -> "域名匹配只比主机名，链接里的路径和参数不参与"
+                DispatchRule.MATCH_EXACT -> "精确匹配要求整条链接完全一致"
+                DispatchRule.MATCH_REGEX, DispatchRule.MATCH_TEXT -> "正则没匹配上，先看匹配栏下面的语法提示"
+                else -> "检查匹配模式与内容是否对得上"
+            },
+        )
+    }
+    val finalUrl = UrlUtil.expandDispatch(text, rule, sample).ifBlank { UrlUtil.findUri(text) ?: text }
+    val scopeNote = when {
+        inScope == null -> "（读不到作用域，无法确认是否已勾选）"
+        !inScope && rule.source != DispatchRule.FROM_COPY -> "；注意：${targetLabel}不在 LSPosed 作用域，点击链路不会生效"
+        else -> ""
+    }
+    return SelfCheck(
+        true,
+        "命中 → 交给 $targetLabel",
+        "最终地址：$finalUrl$scopeNote",
+    )
 }

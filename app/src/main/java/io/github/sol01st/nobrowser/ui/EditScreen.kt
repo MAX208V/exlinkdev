@@ -90,6 +90,7 @@ fun EditScreen(app: TargetApp, onBack: () -> Unit, onSave: (TargetApp) -> Unit) 
         title = app.appName,
         largeTitle = app.appName,
         scrollBehavior = scrollBehavior,
+        imeAware = true,
         navigationIcon = {
             GlassIconButton(onClick = onBack) {
                 Icon(Icons.Default.ArrowBack, contentDescription = "返回")

@@ -27,6 +27,41 @@ object UrlUtil {
         return URI_RE.find(text)?.value?.let { trimTrailing(it) }
     }
 
+    /** 常见顶级域：裸域名（没写 https://）靠它判断，避免把 1.5V、2024.11 当链接。 */
+    private val LINK_TLDS = setOf(
+        "com", "cn", "net", "org", "cc", "co", "io", "me", "tv", "top", "vip",
+        "xyz", "app", "cloud", "site", "info", "pro", "tech", "link", "online",
+        "store", "shop", "fun", "icu", "wang", "club", "live", "biz", "mobi",
+        "name", "asia", "work", "ltd", "group", "dev", "page", "one", "run",
+    )
+
+    /** 裸域名：前面是边界，主体必须是「标签.标签…」，可带路径。 */
+    private val BARE_HOST_RE = Regex(
+        "(?i)(?:^|[\\s，。、；：！？()（）\\[\\]【】<>\"'“”‘’])" +
+            "((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,12})(/[^\\s]*)?",
+    )
+
+    /**
+     * 剪贴板过滤：这段文本值不值得弹气泡。
+     *
+     * 判据是「能认出一条链接」，不是「命中规则」——没命中也要弹（交给浏览器），
+     * 但纯数字、纯文字、验证码、邮箱一律不打扰。命中文本类规则的情况由调用方另外放行。
+     */
+    fun looksLikeLink(text: String?): Boolean {
+        if (text.isNullOrBlank()) return false
+        if (findUri(text) != null) return true
+        val s = text.trim().take(2048)
+        if (s.contains("@")) return false // 邮箱 / 社交账号，不当链接
+        for (m in BARE_HOST_RE.findAll(s)) {
+            val host = m.groupValues[1].lowercase()
+            val path = m.groupValues[2]
+            if (host.substringAfterLast('.') in LINK_TLDS) return true
+            // 后缀不认识但带路径，也当链接（dw4.co/t/xxx 这类短链就靠这条兜住）
+            if (path.isNotEmpty() && host.any { it.isLetter() }) return true
+        }
+        return false
+    }
+
     /** 取 scheme（小写），拿不到返回 null。 */
     fun schemeOf(value: String): String? =
         runCatching { Uri.parse(value).scheme }.getOrNull()?.lowercase()?.takeIf { it.isNotEmpty() }

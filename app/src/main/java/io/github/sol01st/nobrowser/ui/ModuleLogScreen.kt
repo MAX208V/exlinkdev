@@ -6,11 +6,15 @@ import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import androidx.compose.foundation.layout.fillMaxSize
@@ -262,9 +266,9 @@ fun ModuleLogScreen(onBack: () -> Unit) {
                 item {
                     AppText(
                         if (!rootOk) {
-                            "还没有日志。先在微信等应用里点一条链接，再回来刷新；日志开关关掉时不会记录。"
+                            "还没有记录。到微信等被接管的应用里点一次链接，再回来看；日志开关关着时不会记。"
                         } else if (entries.isEmpty()) {
-                            "还没有判定记录。\n\n到任一已接管的应用里点一次链接，再回到这个页面点右上角刷新即可。"
+                            "还没有判定记录。\n\n到任一被接管的应用里点一次链接，再回到这一页会自动出现。"
                         } else {
                             "已隐藏全部放行记录，右上角菜单里关掉「只看拦截」即可查看。"
                         },
@@ -291,37 +295,38 @@ fun ModuleLogScreen(onBack: () -> Unit) {
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            // 第一行：应用名 + 判定结果 + 时间
+                            // 第一行：应用名 + 结果标签 + 时间。标签做成小药丸，扫一眼就能分清拦截/放行
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 AppText(
                                     labelOf(entry.packageName),
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
+                                Spacer(Modifier.width(8.dp))
+                                val accent = if (entry.intercepted) {
+                                    MiuixTheme.colorScheme.primary
+                                } else {
+                                    MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                }
                                 AppText(
-                                    "  ${entry.reason}",
-                                    fontSize = 12.sp,
-                                    color = if (entry.intercepted) {
-                                        MiuixTheme.colorScheme.primary
-                                    } else {
-                                        MiuixTheme.colorScheme.onSurfaceVariantSummary
-                                    },
+                                    entry.reason,
+                                    fontSize = 11.sp,
+                                    color = accent,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .background(accent.copy(alpha = 0.12f), RoundedCornerShape(50))
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
                                 )
+                                Spacer(Modifier.weight(1f))
                                 if (entry.time != null) {
                                     AppText(
-                                        "  ${entry.time}",
+                                        entry.time,
                                         fontSize = 11.sp,
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     )
                                 }
-                            }
-                            entry.packageName?.let {
-                                AppText(
-                                    it,
-                                    fontSize = 10.sp,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                )
                             }
                             if (entry.caller != null) {
                                 AppText(
@@ -364,17 +369,17 @@ fun ModuleLogScreen(onBack: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         AppText(
-                            "· 拦截 = 弹窗或直接交给手机浏览器\n" +
-                                "· 入口未登记 = 该发起方不在规则里（扫码、钱包、服务页等属正常）\n" +
-                                "· 目标不匹配 = 入口对了，但打开的不是网页容器\n" +
-                                "· 取不到链接 = 入口和目标都对，但字段里没有链接\n" +
+                            "· 拦截 = 命中了规则，改交给规则里指定的应用；没命中就交给浏览器\n" +
+                                "· 入口未登记 = 这个发起方不在「应用」页的接管列表里\n" +
+                                "· 目标不匹配 = 入口对了，但打开的不是网页容器（比如直接进原生页）\n" +
+                                "· 取不到链接 = 入口和目标都对，但那个字段里没有链接\n" +
                                 "· 扫码识别 = 长按识别二维码，故意放行\n" +
                                 "· 命中白名单 = 域名在白名单里，故意放行",
                             fontSize = 12.sp,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                         AppText(
-                            "读的是 logcat 环形缓冲，旧的记录会被系统冲掉；要留档请用右上角「导出为 txt」。长按任意一条可单独复制。",
+                            "记录由被接管的应用实时推回来，最多保留 800 条，超出从头丢弃；要留档请用右上角「导出为 txt」，长按单条可复制。",
                             fontSize = 12.sp,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )

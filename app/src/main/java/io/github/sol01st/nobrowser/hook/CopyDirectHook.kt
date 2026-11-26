@@ -301,7 +301,10 @@ object CopyDirectHook {
         // 规则总开关关闭 = 复制后什么都不弹（这也是唯一的气泡开关）
         if (!settings.rulesEnabled) return
         // 没命中规则也弹：交给「默认浏览器」那一条，用户复制完总能看到去处
+        // ——但要先过滤：只有「像链接」的文本才弹，纯数字、纯文字、验证码、邮箱都不打扰。
+        // 命中文本类规则（比如地址）时照样弹，那是用户自己配的。
         val rule = UrlUtil.matchDispatch(text, settings.rules, DispatchRule.FROM_COPY)
+        if (rule == null && !UrlUtil.looksLikeLink(text)) return
         showBubble(module, rule?.target.orEmpty(), text)
     }
 

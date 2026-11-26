@@ -27,9 +27,13 @@ internal object HookLog {
             java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US)
     }
 
-    /** 写一行日志；拿不到 Context、超频或调用失败都静默放弃。 */
+    /** 写一行日志；拿不到 Context、超频或调用失败都不影响宿主。 */
     fun write(msg: String) {
-        val ctx = context() ?: return
+        val ctx = context()
+        if (ctx == null) {
+            android.util.Log.w(TAG, "hooklog: context 拿不到，日志丢弃")
+            return
+        }
         val now = System.currentTimeMillis()
         if (now - windowStart > 1000L) {
             windowStart = now
@@ -46,21 +50,31 @@ internal object HookLog {
                 null,
                 Bundle().apply { putString("line", line) },
             )
+        }.onFailure {
+            android.util.Log.w(TAG, "hooklog 写入失败: ${it.javaClass.simpleName} ${it.message}")
         }
     }
 
     private fun context(): Context? {
         cachedContext?.let { return it }
-        val ctx = runCatching {
+        val app = runCatching {
             Class.forName("android.app.ActivityThread")
                 .getMethod("currentApplication").invoke(null) as? Context
         }.getOrNull() ?: runCatching {
+            // 关键是这个：provider 校验「调用包名要和 uid 一致」，用系统 context 调会被
+            // SecurityException 拒掉（包名 android ≠ 宿主 uid）。必须拿宿主自己的
+            // Application，所以直接读 ActivityThread.mInitialApplication。
             val at = Class.forName("android.app.ActivityThread")
             val thread = at.getMethod("currentActivityThread").invoke(null)
-            at.getMethod("getSystemContext").invoke(thread) as? Context
+            val f = at.getDeclaredField("mInitialApplication").apply { isAccessible = true }
+            f.get(thread) as? Context
+        }.getOrNull() ?: runCatching {
+            Class.forName("android.app.AndroidAppHelper")
+                .getMethod("currentApplication").invoke(null) as? Context
         }.getOrNull()
-        cachedContext = ctx
-        return ctx
+        // 只在拿到时缓存：早期拿不到是正常的，后面还要重试
+        if (app != null) cachedContext = app
+        return app
     }
 
     private const val TAG = "ExLinkNoBrowser"

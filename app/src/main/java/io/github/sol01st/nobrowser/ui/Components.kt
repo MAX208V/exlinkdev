@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.fillMaxSize
@@ -627,6 +628,8 @@ fun NxbPageScaffold(
     largeTitle: String = title,
     subtitle: String = "",
     fallbackBarHeight: Dp = 186.dp,
+    /** 页面里有输入框就传 true：给键盘让出底部空间，聚焦的输入框才滚得进可见区 */
+    imeAware: Boolean = false,
     navigationIcon: (@Composable () -> Unit)? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
     /** 玻璃弹层槽位：画在采样层**外面**，否则弹层会把自己录进背景（自采样发白）。参数是页面采样源。 */
@@ -650,7 +653,15 @@ fun NxbPageScaffold(
                     .fillMaxSize()
                     .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
             ) {
-                content(barHeight)
+                // edge-to-edge 下窗口不会自己缩，键盘只能靠 imePadding 让出来；
+                // 缩的是内容视口，滚动范围跟着变长，TextField 的自动滚动才有意义
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (imeAware) Modifier.imePadding() else Modifier),
+                ) {
+                    content(barHeight)
+                }
             }
             GlassTopAppBar(
                 title = title,
