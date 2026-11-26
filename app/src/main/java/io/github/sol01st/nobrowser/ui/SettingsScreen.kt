@@ -21,6 +21,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.sol01st.nobrowser.BuildConfig
+import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.TargetApp
 import io.github.sol01st.nobrowser.data.BrowserApps
 import io.github.sol01st.nobrowser.data.KeepAlive
@@ -249,6 +250,25 @@ fun SettingsScreen(
                         onSelectedIndexChange = { index ->
                             val pkg = browserApps.getOrNull(index - 1)?.packageName ?: ""
                             persistBrowser(fixBrowser, pkg)
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "气泡位置复位",
+                        summary = "把「打开 XX」那条气泡的拖动位置恢复默认",
+                        onClick = {
+                            runCatching {
+                                val extras = android.os.Bundle().apply { putString("pos", "0,0") }
+                                context.contentResolver.call(
+                                    android.net.Uri.parse(
+                                        "content://" + Constants.CHOOSER_POS_AUTHORITY + "/bubble",
+                                    ),
+                                    "set_bubble",
+                                    null,
+                                    extras,
+                                )
+                            }
+                            toast("已复位，下次弹气泡生效")
                         },
                     )
                 }

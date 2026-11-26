@@ -53,6 +53,20 @@ class ChooserPosProvider : ContentProvider() {
                 Bundle().apply { putBoolean(KEY_OK, valid) }
             }
 
+            // 复制直达气泡的拖动偏移：像素坐标，允许负值（相对默认位置）
+            METHOD_GET_BUBBLE -> Bundle().apply {
+                putString(KEY_POS, sp.getString(Constants.PREFS_KEY_BUBBLE_OFFSET, null))
+            }
+
+            METHOD_SET_BUBBLE -> {
+                val raw = extras?.getString(KEY_POS)
+                val valid = parseOffset(raw) != null
+                if (valid && raw != null) {
+                    sp.edit().putString(Constants.PREFS_KEY_BUBBLE_OFFSET, raw).commit()
+                }
+                Bundle().apply { putBoolean(KEY_OK, valid) }
+            }
+
             else -> null
         }
     }
@@ -64,6 +78,16 @@ class ChooserPosProvider : ContentProvider() {
         val ry = parts[1].trim().toFloatOrNull() ?: return null
         if (rx !in 0f..1f || ry !in 0f..1f) return null
         return rx to ry
+    }
+
+    /** 拖动偏移：像素，允许负值，限制在 ±4000 以内防止脏数据把气泡扔出屏幕。 */
+    private fun parseOffset(raw: String?): Pair<Float, Float>? {
+        val parts = raw?.split(',') ?: return null
+        if (parts.size != 2) return null
+        val dx = parts[0].trim().toFloatOrNull() ?: return null
+        val dy = parts[1].trim().toFloatOrNull() ?: return null
+        if (dx !in -4000f..4000f || dy !in -4000f..4000f) return null
+        return dx to dy
     }
 
     override fun query(
@@ -92,6 +116,8 @@ class ChooserPosProvider : ContentProvider() {
         const val METHOD_GET = "get"
         const val METHOD_SET = "set"
         const val METHOD_DIAG = "diag"
+        const val METHOD_GET_BUBBLE = "get_bubble"
+        const val METHOD_SET_BUBBLE = "set_bubble"
         const val KEY_DIAG = "diag"
         const val KEY_POS = "pos"
         const val KEY_OK = "ok"

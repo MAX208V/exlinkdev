@@ -50,6 +50,7 @@ object CopyDirectHook {
         installed = true
         installLaunchHook(module, loader)
         installBubbleInsert(module, loader)
+        installBubbleDrag(module, loader)
     }
 
     // ---------------------------------------------------------------- 插入第二条气泡
@@ -203,6 +204,148 @@ object CopyDirectHook {
         gsonClass.getMethod("fromJson", String::class.java, Class::class.java)
             .invoke(gson, json, cls)
     }.getOrNull()
+
+    // ---------------------------------------------------------------- 拖动我们那条气泡
+
+    /** 我们自己插入的 cue 的 cueId 都带这个后缀。 */
+    private const val EXLINK_ID_TAG = "#exlink_"
+
+    /** 已装过拖动的视图，避免 setCue 重复执行时反复包装。 */
+    private val dragAttached = java.util.WeakHashMap<Any, Boolean>()
+
+    /**
+     * 只有我们那条气泡可以拖：长按 260ms 之后开始跟随手指，松手把偏移写回 provider。
+     *
+     * aicr 的气泡窗口本身就是全屏（com.xiaomi.aicr.bubble.collapsed，
+     * frame = 0,0-1156,2510），所以在窗口内平移视图不会被裁掉，不需要悬浮窗权限。
+     * 短按照旧走 onTouchEvent 的点击逻辑（listener 返回 false 不消费事件）。
+     */
+    private fun installBubbleDrag(module: XposedModule, loader: ClassLoader) {
+        runCatching {
+            val cueClass = loader.loadClass("com.xiaomi.ai.bubble.core.model.CueData")
+            val bubbleClass =
+                loader.loadClass("com.xiaomi.ai.bubble.core.bubbleview.view.BubbleView")
+            val method = bubbleClass.declaredMethods.firstOrNull {
+                it.name == "a" && it.parameterCount == 1 && it.parameterTypes[0] == cueClass
+            } ?: error("setCue not found")
+            module.hook(method).intercept(object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    runCatching {
+                        maybeAttachDrag(module, chain.thisObject, chain.getArg(0))
+                    }.onFailure { module.log(Log.WARN, TAG, "attach drag failed: $it") }
+                    return chain.proceed()
+                }
+            })
+            module.log(Log.INFO, TAG, "bubble drag hooked")
+        }.onFailure {
+            module.log(Log.WARN, TAG, "bubble drag unavailable: ${it.javaClass.simpleName} ${it.message}")
+        }
+    }
+
+    private fun maybeAttachDrag(module: XposedModule, view: Any?, cue: Any?) {
+        if (view !is android.view.View) return
+        val cueId = runCatching {
+            cue?.javaClass?.getDeclaredField("cueId")?.apply { isAccessible = true }?.get(cue) as? String
+        }.getOrNull() ?: return
+        if (!cueId.contains(EXLINK_ID_TAG)) return
+        if (dragAttached[view] == true) return
+        dragAttached[view] = true
+
+        val saved = readBubbleOffset()
+        view.translationX = saved.first
+        view.translationY = saved.second
+        attachDrag(module, view)
+    }
+
+    private fun attachDrag(module: XposedModule, view: android.view.View) {
+        var downX = 0f
+        var downY = 0f
+        var baseX = 0f
+        var baseY = 0f
+        var armed = false
+        var dragging = false
+        val arm = Runnable { armed = true }
+
+        view.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    baseX = v.translationX
+                    baseY = v.translationY
+                    armed = false
+                    dragging = false
+                    v.postDelayed(arm, 260)
+                    false
+                }
+
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (!armed) {
+                        val slop = 6f * v.resources.displayMetrics.density
+                        if (kotlin.math.abs(ev.rawX - downX) > slop ||
+                            kotlin.math.abs(ev.rawY - downY) > slop
+                        ) {
+                            v.removeCallbacks(arm)
+                        }
+                        return@setOnTouchListener false
+                    }
+                    dragging = true
+                    val metrics = v.resources.displayMetrics
+                    v.translationX = (baseX + ev.rawX - downX)
+                        .coerceIn(-metrics.widthPixels.toFloat(), metrics.widthPixels.toFloat())
+                    v.translationY = (baseY + ev.rawY - downY)
+                        .coerceIn(-metrics.heightPixels.toFloat(), metrics.heightPixels.toFloat())
+                    true
+                }
+
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL,
+                -> {
+                    v.removeCallbacks(arm)
+                    armed = false
+                    val wasDragging = dragging
+                    dragging = false
+                    if (wasDragging) {
+                        writeBubbleOffset(v.translationX, v.translationY)
+                        module.log(
+                            Log.INFO,
+                            TAG,
+                            "bubble moved " + v.translationX.toInt() + "," + v.translationY.toInt(),
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                }
+
+                else -> false
+            }
+        }
+    }
+
+    private fun bubbleUri(): Uri =
+        Uri.parse("content://" + Constants.CHOOSER_POS_AUTHORITY + "/bubble")
+
+    private fun readBubbleOffset(): Pair<Float, Float> {
+        val app = currentApplication() ?: return 0f to 0f
+        return runCatching {
+            val bundle = app.contentResolver.call(bubbleUri(), "get_bubble", null, null)
+            val raw = bundle?.getString("pos") ?: return 0f to 0f
+            val parts = raw.split(',')
+            if (parts.size != 2) return 0f to 0f
+            (parts[0].trim().toFloatOrNull() ?: 0f) to (parts[1].trim().toFloatOrNull() ?: 0f)
+        }.getOrDefault(0f to 0f)
+    }
+
+    private fun writeBubbleOffset(dx: Float, dy: Float) {
+        val app = currentApplication() ?: return
+        runCatching {
+            val extras = Bundle().apply {
+                putString("pos", String.format(java.util.Locale.US, "%.1f,%.1f", dx, dy))
+            }
+            app.contentResolver.call(bubbleUri(), "set_bubble", null, extras)
+        }
+    }
 
     // ---------------------------------------------------------------- 点击改写
 
