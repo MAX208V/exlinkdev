@@ -47,14 +47,14 @@ private val RefreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新�
 
 private val WarnColor = Color(0xFFE5484D)
 
-private const val ScreenTitle = "不用内置浏览器打开"
+private const val ScreenTitle = "接管应用内点击"
 
 @Composable
 fun AppsScreen(
     apps: List<TargetApp>,
     installed: List<InstalledApps.Item>,
     defaultPkgs: Set<String>,
-    moduleEnabled: Boolean?,
+    askOnClick: Boolean,
     installedLoaded: Boolean,
     listState: LazyListState,
     refreshing: Boolean,
@@ -63,6 +63,7 @@ fun AppsScreen(
     onOpen: (String) -> Unit,
     onRemoveApp: (String) -> Unit,
     onBuiltInLongPress: () -> Unit,
+    onToggleAsk: (Boolean) -> Unit,
     onAdd: () -> Unit,
 ) {
     val installedMap = installed.associateBy { it.pkg }
@@ -83,7 +84,7 @@ fun AppsScreen(
     NxbPageScaffold(
         title = ScreenTitle,
         largeTitle = ScreenTitle,
-        subtitle = if (installedLoaded) "已接管 $enabledCount 个应用" else "正在读取应用列表…",
+        subtitle = "点击链接时选择用浏览器或应用打开",
         fallbackBarHeight = 196.dp,
         scrollBehavior = scrollBehavior,
         overlay = { bd ->
@@ -121,11 +122,21 @@ fun AppsScreen(
                         start = 0.dp,
                         end = 0.dp,
                         top = barHeight + 4.dp,
-                        bottom = listBottomPadding(100.dp),
+                        bottom = listBottomPadding(180.dp),
                     ),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    item { ModuleBanner(moduleEnabled) }
+                    item {
+                        GroupCard {
+                            BasicComponent(
+                                title = "点击链接时先询问",
+                                summary = "开启：弹出胶囊选择；关闭：直接跳转",
+                                endActions = {
+                                    Switch(checked = askOnClick, onCheckedChange = onToggleAsk)
+                                },
+                            )
+                        }
+                    }
                     item { SmallTitle("已接管的应用") }
                     if (!installedLoaded) {
                         item {
@@ -165,7 +176,8 @@ fun AppsScreen(
                             ) {
                                 BasicComponent(
                                     title = inst?.label ?: app.appName,
-                                    summary = if (isInstalled) app.packageName else "未安装",
+                                    // 应用页只表达「接不接管」；规则细节在规则页看，这里不再堆摘要
+                                    summary = if (isInstalled) null else "未安装",
                                     startAction = { AppIcon(app.packageName, size = 36.dp) },
                                     endActions = {
                                         Switch(
@@ -173,6 +185,8 @@ fun AppsScreen(
                                             enabled = isInstalled,
                                             onCheckedChange = { if (isInstalled) onToggle(app.packageName, it) },
                                         )
+                                        // 带开关又能点进编辑页的行：开关左边，右边留一个蓝底箭头
+                                        NxbArrowStrong()
                                     },
                                 )
                             }

@@ -1,5 +1,12 @@
 package io.github.sol01st.nobrowser.ui
 
+import androidx.compose.ui.draw.alpha
+import androidx.compose.animation.core.animateFloatAsState
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.GridView
+import top.yukonga.miuix.kmp.icon.extended.Home
+import top.yukonga.miuix.kmp.icon.extended.Link
+import top.yukonga.miuix.kmp.icon.extended.Settings
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -31,9 +38,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -74,7 +79,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 
-enum class Tab { Apps, Rules, Settings }
+enum class Tab { Home, Apps, Rules, Settings }
 
 /** SaveableStateProvider 的 key：每个路由一个稳定字符串，返回时才能恢复页面状态。 */
 private fun Route.saveKey(): String = when (this) {
@@ -107,30 +112,49 @@ fun AppRoot() {
     val scope = rememberCoroutineScope()
 
     var apps by remember { mutableStateOf(store.load().toList()) }
-    var tab by remember { mutableStateOf(Tab.Apps) }
+    var tab by remember { mutableStateOf(Tab.Home) }
     /** 规则页进入编辑态时收起底栏，编辑页要给表单留出整屏。 */
     var dispatchEditing by remember { mutableStateOf(false) }
+    // 共用加号的计数：应用页直接跳 Route.Add，规则页靠这个值通知 DispatchScreen 进入新建态
+    var ruleAddTick by remember { mutableStateOf(0) }
     var route by remember { mutableStateOf<Route>(Route.Root) }
 
     var installed by remember { mutableStateOf<List<InstalledApps.Item>>(emptyList()) }
     var moduleEnabled by remember { mutableStateOf<Boolean?>(null) }
     var installedLoaded by remember { mutableStateOf(false) }
     // 提到这一层：进出二级页后返回时保留滚动位置
+    val homeListState = rememberLazyListState()
     val appsListState = rememberLazyListState()
     val rulesListState = rememberLazyListState()
     val settingsListState = rememberLazyListState()
+
+    // 首页概览用：规则条数、各开关的当前值
+    var ruleCount by remember { mutableStateOf(0) }
+    var rulesOn by remember { mutableStateOf(store.loadRulesEnabled()) }
+    var askOnClick by remember { mutableStateOf(store.loadAskOnClick()) }
+
+    fun setAskOnClick(ask: Boolean) {
+        askOnClick = ask
+        store.saveAskOnClick(ask)
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                ScopeManager.publishConfig(context, store.exportJson(store.load()))
+            }
+        }
+    }
     // 路由切换时把每个页面的可保存状态（顶栏折叠量、列表位置、滚动位置…）存起来，
     // 返回时原样恢复。AnimatedContent 默认会直接销毁旧页面，rememberSaveable 也就没了。
     val routeStates = rememberSaveableStateHolder()
 
-    // 复制直达的宿主是系统服务，没有桌面入口，不能靠 installed 判断，直接按包名探
-    val hasCopyDirect = remember {
-        runCatching { context.packageManager.getPackageInfo(Constants.COPY_DIRECT_HOST, 0) }.isSuccess
-    }
-
     // 切换 Tab 时回到顶部（保留"进出二级页返回原位"的行为，但不让 Tab 之间共享滚动位置）
     LaunchedEffect(tab) {
         when (tab) {
+            Tab.Home -> {
+                homeListState.scrollToItem(0)
+                ruleCount = store.loadDispatch().size
+                rulesOn = store.loadRulesEnabled()
+                askOnClick = store.loadAskOnClick()
+            }
             Tab.Apps -> appsListState.scrollToItem(0)
             Tab.Rules -> rulesListState.scrollToItem(0)
             Tab.Settings -> settingsListState.scrollToItem(0)
@@ -209,10 +233,8 @@ fun AppRoot() {
                         HintState.show("读取 LSPosed 作用域失败：未连接到框架，请先在 LSPosed 里启用本模块")
                     }
                     remote.isEmpty() -> {
-                        // 复制直达的宿主也要一起勾上，否则接管不了系统那颗气泡
                         val pkgs = apps.filter { it.enabled && it.packageName in installedPkgs }
-                            .map { it.packageName } +
-                            if (hasCopyDirect) listOf(Constants.COPY_DIRECT_HOST) else emptyList()
+                            .map { it.packageName }
                         val ok = withContext(Dispatchers.IO) {
                             ScopeManager.syncAll(pkgs) &&
                                 ScopeManager.publishConfig(context, store.exportJson(apps))
@@ -247,8 +269,12 @@ fun AppRoot() {
 
     LaunchedEffect(installed) {
         if (installed.isEmpty()) return@LaunchedEffect
-        if (hasCopyDirect) {
-            withContext(Dispatchers.IO) { ScopeManager.setScope(Constants.COPY_DIRECT_HOST, true) }
+        // 旧版本为了接管系统那颗气泡，会自动把「澎湃 AI 引擎」勾进作用域；
+        // 现在气泡完全独立，这里顺手把它摘掉（幂等，只改本模块的 scope）。
+        withContext(Dispatchers.IO) {
+            if (ScopeManager.readScope()?.contains(Constants.COPY_DIRECT_HOST) == true) {
+                ScopeManager.setScope(Constants.COPY_DIRECT_HOST, false)
+            }
         }
         syncFromScope(silent = true)
     }
@@ -393,12 +419,31 @@ fun AppRoot() {
                         label = "tab",
                     ) { currentTab ->
                         routeStates.SaveableStateProvider("tab:" + currentTab.name) {
-                        if (currentTab == Tab.Apps) {
+                        if (currentTab == Tab.Home) {
+                            HomeScreen(
+                                moduleEnabled = moduleEnabled,
+                                enabledApps = apps.count { it.enabled },
+                                rulesCount = ruleCount,
+                                rulesOn = rulesOn,
+                                askOnClick = askOnClick,
+                                listState = homeListState,
+                                onRefresh = {
+                                    scope.launch {
+                                        moduleEnabled = withContext(Dispatchers.IO) {
+                                            ModuleState.isEnabled()
+                                        }
+                                        ruleCount = store.loadDispatch().size
+                                        rulesOn = store.loadRulesEnabled()
+                                        askOnClick = store.loadAskOnClick()
+                                    }
+                                },
+                            )
+                        } else if (currentTab == Tab.Apps) {
                             AppsScreen(
                                 apps = apps,
                                 installed = installed,
                                 defaultPkgs = remember { store.defaultApps().map { it.packageName }.toSet() },
-                                moduleEnabled = moduleEnabled,
+                                askOnClick = askOnClick,
                                 installedLoaded = installedLoaded,
                                 listState = appsListState,
                                 refreshing = refreshing,
@@ -412,6 +457,7 @@ fun AppRoot() {
                                 onBuiltInLongPress = {
                                     HintState.show("内置应用不能删除，用开关关闭接管即可")
                                 },
+                                onToggleAsk = { setAskOnClick(it) },
                                 onAdd = {
                                     tap()
                                     route = Route.Add
@@ -422,6 +468,8 @@ fun AppRoot() {
                                 store = store,
                                 listState = rulesListState,
                                 onEditingChange = { dispatchEditing = it },
+                                addRequest = ruleAddTick,
+                                installed = installed,
                             )
                         } else {
                             SettingsScreen(
@@ -459,8 +507,6 @@ fun AppRoot() {
                                     persist(apps.map { if (it.packageName == changed.packageName) changed else it })
                                     if (previous != null && previous.enabled != changed.enabled) {
                                         syncScope(changed.packageName, changed.enabled)
-                                    } else if (previous != null && previous.askEachTime != changed.askEachTime) {
-                                        HintState.show("已保存，开关实时生效")
                                     }
                                 },
                             )
@@ -518,19 +564,33 @@ fun AppRoot() {
                         onSelect = { tab = it },
                     )
                 }
-                // 加号：只出现在首页（模块列表页）右下角，浮在底栏之上
-                if (tab == Tab.Apps) {
+                // 加号：应用页和规则页共用同一颗，统一浮在底栏上方。
+                // 提到这一层而不是各页各画一颗：Tab 切换走 Crossfade，两页会同时存在，
+                // 一进一出叠在右下角就会"闪一下"。
+                if (tab == Tab.Apps || tab == Tab.Rules) {
+                    // 列表滚动时淡到 40%，停手 1 秒再复原：既保留可点，又不挡行内开关
+                    val scrolling = when (tab) {
+                        Tab.Apps -> appsListState.isScrollInProgress
+                        else -> rulesListState.isScrollInProgress
+                    }
+                    val fabAlpha by animateFloatAsState(
+                        targetValue = if (scrolling) 0.4f else 1f,
+                        animationSpec = tween(220),
+                        label = "addFabAlpha",
+                    )
                     // 定位交给外层 Box：FAB 自己只拿一个干净的 Modifier（内部会 .size()）
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 20.dp)
-                            .padding(bottom = bottomBarReservedHeight() + 12.dp),
+                            .padding(bottom = bottomBarReservedHeight() + 4.dp),
                     ) {
                         AddAppFab(
+                            contentDescription = if (tab == Tab.Rules) "新增规则" else "添加应用",
+                            modifier = Modifier.alpha(fabAlpha),
                             onClick = {
                                 tap()
-                                route = Route.Add
+                                if (tab == Tab.Rules) ruleAddTick++ else route = Route.Add
                             },
                         )
                     }
@@ -565,40 +625,47 @@ private fun BottomBar(
     GlassNavigationBar(
         items = listOf(
             GlassNavigationItem(
-                icon = Icons.Default.Home,
+                icon = MiuixIcons.Medium.Home,
+                label = "首页",
+                contentDescription = "首页",
+            ),
+            GlassNavigationItem(
+                icon = MiuixIcons.Medium.GridView,
                 label = "应用",
                 contentDescription = "应用",
             ),
             GlassNavigationItem(
-                icon = Icons.Default.List,
+                icon = MiuixIcons.Medium.Link,
                 label = "规则",
                 contentDescription = "规则",
             ),
             GlassNavigationItem(
-                icon = Icons.Default.Settings,
+                icon = MiuixIcons.Medium.Settings,
                 label = "设置",
                 contentDescription = "设置",
             ),
         ),
         selectedIndex = when (current) {
-            Tab.Apps -> 0
-            Tab.Rules -> 1
-            Tab.Settings -> 2
+            Tab.Home -> 0
+            Tab.Apps -> 1
+            Tab.Rules -> 2
+            Tab.Settings -> 3
         },
         onSelect = { index ->
             tap()
             onSelect(
                 when (index) {
-                    0 -> Tab.Apps
-                    1 -> Tab.Rules
+                    0 -> Tab.Home
+                    1 -> Tab.Apps
+                    2 -> Tab.Rules
                     else -> Tab.Settings
                 },
             )
         },
         backdrop = backdrop,
-        // GlassNavigationBar 内部强制 fillMaxWidth：三项时按每项 110dp 给足宽度，
-        // 视觉密度与原来两项（220dp）保持一致
-        modifier = Modifier.width(330.dp),
+        // GlassNavigationBar 内部强制 fillMaxWidth：280dp 时四项各 66dp，
+        // 图标 25dp + 两字标签居中，两侧留白约 52dp，接近 KSU 那种紧凑观感。
+        modifier = Modifier.width(280.dp),
     )
 }
 
@@ -614,9 +681,10 @@ private fun bottomBarReservedHeight(): Dp {
     return GlassNavigationBarDefaults.Height + floatingMargin
 }
 
-/** 首页右下角的加号：KSU 模块页那种独立浮动按钮，不占底栏。 */
+/** 应用页 / 规则页共用的右下角加号：KSU 模块页那种独立浮动按钮，不占底栏。 */
 @Composable
 private fun AddAppFab(
+    contentDescription: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -624,19 +692,18 @@ private fun AddAppFab(
     // 这里直接用 Box 画「底色 + 0.5dp 描边」，深色下才不会和同色的卡片融成一片。
     Box(
         modifier = modifier
-            .size(60.dp)
+            .size(52.dp)
             .shadow(4.dp, CircleShape, clip = false)
             .clip(CircleShape)
-            .background(MiuixTheme.colorScheme.surfaceContainer)
-            .border(0.5.dp, cardOutlineColor(), CircleShape)
+            .background(MiuixTheme.colorScheme.primary)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             Icons.Default.Add,
-            contentDescription = "添加应用",
-            modifier = Modifier.size(26.dp),
-            tint = MiuixTheme.colorScheme.onSurface,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(24.dp),
+            tint = Color.White,
         )
     }
 }

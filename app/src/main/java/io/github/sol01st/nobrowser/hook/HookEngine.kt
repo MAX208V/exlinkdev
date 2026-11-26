@@ -77,11 +77,16 @@ internal object HookEngine {
     private var loggingEnabled = true
 
     private fun d(msg: String) {
-        if (loggingEnabled) Log.d(TAG, msg)
+        if (!loggingEnabled) return
+        Log.d(TAG, msg)
+        // 同步推一份给模块 App：日志页读这个，不再依赖 root 读 logcat
+        HookLog.write(msg)
     }
 
     private fun i(msg: String) {
-        if (loggingEnabled) Log.i(TAG, msg)
+        if (!loggingEnabled) return
+        Log.i(TAG, msg)
+        HookLog.write(msg)
     }
 
     @Volatile
@@ -94,6 +99,14 @@ internal object HookEngine {
      */
     @Volatile
     private var dispatchRules: List<DispatchRule> = emptyList()
+
+    /** 点击链接时是否先弹选择框（全局开关，替代原来的应用级「每次询问」）。 */
+    @Volatile
+    private var askOnClick: Boolean = true
+
+    /** 全部规则总开关：关掉后所有分发规则都不参与匹配。 */
+    @Volatile
+    private var rulesEnabled: Boolean = true
 
     /** 宿主侧缓存的远程配置对象，避免每次拦截都重新跨进程取一遍。 */
     private var remotePrefs: android.content.SharedPreferences? = null
@@ -115,8 +128,10 @@ internal object HookEngine {
         val app = decodeRules(raw).firstOrNull { it.packageName == packageName && it.enabled } ?: return
         currentApp = app
         dispatchRules = RulesCodec.decodeDispatch(raw)
+        askOnClick = RulesCodec.askOnClickOf(raw)
+        rulesEnabled = RulesCodec.rulesEnabledOf(raw)
         configSignature = signatureOf(raw)
-        i("attached to $packageName, rules=${app.rules.size}, ask=${app.askEachTime}")
+        i("attached to $packageName, rules=${app.rules.size}, ask=$askOnClick, dispatch=${dispatchRules.size}")
         install(module, loader)
     }
 
@@ -132,7 +147,9 @@ internal object HookEngine {
         configSignature = signature
         currentApp = decodeRules(raw).firstOrNull { it.packageName == packageName && it.enabled }
         dispatchRules = RulesCodec.decodeDispatch(raw)
-        i("config reloaded for $packageName, ask=${currentApp?.askEachTime}, dispatch=${dispatchRules.size}")
+        askOnClick = RulesCodec.askOnClickOf(raw)
+        rulesEnabled = RulesCodec.rulesEnabledOf(raw)
+        i("config reloaded for $packageName, ask=$askOnClick, dispatch=${dispatchRules.size}")
     }
 
     /**
@@ -166,6 +183,9 @@ internal object HookEngine {
     private fun install(module: XposedModule, loader: ClassLoader) {
         if (installed) return
         installed = true
+        // 复制气泡的兜底通道：只在这个被接管的应用进程里 hook 剪贴板写入。
+        // 系统框架那条通道可用时它自己会跳过，两条不会同时触发。
+        CopyDirectHook.installApp(module, loader)
         val activityClass = runCatching { loader.loadClass("android.app.Activity") }.getOrNull() ?: return
         val hooker = buildHooker(module)
         val intent = Intent::class.java
@@ -287,7 +307,11 @@ internal object HookEngine {
         i("intercept pkg=$pkg caller=$caller target=$target url=$openUrl")
 
         // 链接去向：规则表为空时返回 null，后面走的还是原来那条「交给系统浏览器」的路。
-        val hit = UrlUtil.matchDispatch(openUrl, dispatchRules, DispatchRule.FROM_CLICK)
+        val hit = if (rulesEnabled) {
+            UrlUtil.matchDispatch(openUrl, dispatchRules, DispatchRule.FROM_CLICK)
+        } else {
+            null
+        }
 
         // 短链展开是网络调用，必须离开主线程；展开完可能命中另一条规则，所以再匹配一次。
         if (hit != null && hit.resolve302) {
@@ -326,7 +350,7 @@ internal object HookEngine {
         destination: DispatchRule?,
     ) {
         when {
-            app.askEachTime -> showChooser(activity, origin, url, destination)
+            askOnClick -> showChooser(activity, origin, url, destination)
             destination != null -> openByRule(activity, url, destination)
             else -> openExternal(activity, url)
         }
@@ -356,11 +380,7 @@ internal object HookEngine {
                 }
 
                 DispatchRule.OPEN_SCHEME -> {
-                    val raw = UrlUtil.fillTemplate(
-                        rule.scheme.ifBlank { url },
-                        url,
-                        rule.extract,
-                    )
+                    val raw = UrlUtil.expandDispatch(url, rule)
                     Intent.parseUri(raw, Intent.URI_INTENT_SCHEME).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         putExtra(Constants.EXTRA_GUARD, true)
@@ -428,7 +448,10 @@ internal object HookEngine {
     private fun copyToClipboard(context: Context, text: String) {
         runCatching {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            cm.setPrimaryClip(android.content.ClipData.newPlainText("link", text))
+            // 标记成「自己写的」：不然 OPEN_COPY / copyAfter 写进去的链接会被复制链路再抓一次，弹第二次气泡
+            CopyDirectHook.selfWrite {
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("link", text))
+            }
         }
     }
 

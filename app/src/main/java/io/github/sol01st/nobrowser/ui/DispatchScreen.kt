@@ -1,5 +1,12 @@
 package io.github.sol01st.nobrowser.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.alpha
+import top.yukonga.miuix.kmp.basic.InputField
+import top.yukonga.miuix.kmp.basic.SearchBar
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.shadow
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -16,6 +23,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -152,18 +160,34 @@ fun DispatchScreen(
     listState: LazyListState,
     /** 编辑态需要收起底栏，避免遮挡表单。 */
     onEditingChange: (Boolean) -> Unit = {},
+    /** 由 AppRoot 的共用加号递增：值变化时进入「新建规则」。 */
+    addRequest: Int = 0,
+    /** 已安装应用清单由 AppRoot 在后台线程加载好传进来。
+     *  原来这里 `remember { InstalledApps.load(context) }` 是在主线程同步查 PackageManager
+     *  （全量应用 + Collator 排序），每进一次规则页都重跑一遍，切 Tab 就会卡一下。 */
+    installed: List<InstalledApps.Item> = emptyList(),
 ) {
     var rules by remember { mutableStateOf(store.loadDispatch()) }
     var editing by remember { mutableStateOf<Int?>(null) }
     var cloudOpen by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var testOpen by remember { mutableStateOf(false) }
+    var search by remember { mutableStateOf("") }
+    var rulesEnabled by remember { mutableStateOf(store.loadRulesEnabled()) }
+    var pendingDelete by remember { mutableStateOf<Int?>(null) }
     val context = LocalContext.current
-    val installed = remember { InstalledApps.load(context) }
+
     val names = remember(installed) { installed.associate { it.pkg to it.label } }
 
     val isEditing = editing != null
     LaunchedEffect(isEditing) { onEditingChange(isEditing) }
+
+    // 共用加号在 AppRoot：只认「计数变了」，页面重建时把当前值当基线，
+    // 否则从别的 Tab 切回来会莫名其妙又进新建态。
+    val addBaseline = remember { addRequest }
+    LaunchedEffect(addRequest) {
+        if (addRequest != addBaseline) editing = -1
+    }
 
     val scope = rememberCoroutineScope()
 
@@ -263,10 +287,18 @@ fun DispatchScreen(
                 isNew = index < 0,
                 installed = installed,
                 onCancel = { editing = null },
-                onSave = { rule ->
+                onDelete = {
                     val list = rules.toMutableList()
+                    if (index in list.indices) list.removeAt(index)
+                    commit(list)
+                    editing = null
+                    HintState.show("已删除")
+                },
+                onSave = { raw ->
+                    val list = rules.toMutableList()
+                    val saved = raw.copy(name = uniqueName(raw, rules, index, names))
                     // 新规则插到最前面：规则一多，最后加的那条要往下翻才能看到
-                    if (index in list.indices) list[index] = rule else list.add(0, rule)
+                    if (index in list.indices) list[index] = saved else list.add(0, saved)
                     commit(list)
                     // 新增保存后转为编辑态：用户可能还要继续改，不退回列表；索引跟着置顶后变 0
                     if (index < 0) editing = 0
@@ -274,6 +306,34 @@ fun DispatchScreen(
                 },
             )
         } else {
+
+    pendingDelete?.let { idx ->
+        val target = rules.getOrNull(idx)
+        AppDialog({ pendingDelete = null }) {
+            AppText("删除规则", fontSize = 18.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(8.dp))
+            val title = target?.let { r -> r.name.ifBlank { names[r.target] ?: r.target } } ?: ""
+            AppText("「" + title + "」会被删除。", fontSize = 14.sp)
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+            ) {
+                DialogAction("取消", onClick = { pendingDelete = null })
+                DialogAction(
+                    "删除",
+                    primary = true,
+                    onClick = {
+                        val list = rules.toMutableList()
+                        if (idx in list.indices) list.removeAt(idx)
+                        commit(list)
+                        pendingDelete = null
+                        HintState.show("已删除")
+                    },
+                )
+            }
+        }
+    }
 
     if (testOpen) {
         TestDialog(
@@ -287,15 +347,6 @@ fun DispatchScreen(
         AppDialog({ menuOpen = false }) {
             AppText("规则管理", fontSize = 18.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(10.dp))
-            BasicComponent(
-                title = "新增规则",
-                summary = "按链接特征指定目标应用与启动方式",
-                onClick = {
-                    menuOpen = false
-                    editing = -1
-                },
-            )
-            GroupDivider()
             BasicComponent(
                 title = "从云端导入",
                 summary = "填入规则源地址，批量获取",
@@ -351,11 +402,13 @@ fun DispatchScreen(
     val scrollBehavior = MiuixScrollBehavior()
 
     NxbPageScaffold(
-        title = "规则",
-        largeTitle = "规则",
+        title = "点击和复制应用直达",
+        largeTitle = "点击和复制应用直达",
         scrollBehavior = scrollBehavior,
         // 副标题只留一行：两行时折叠后小标题和两行说明会挤在一起，观感很乱
-        subtitle = "命中规则的链接改投指定应用",
+        subtitle = "点击：被接管应用内触发；复制：任意应用触发",
+        // 新增规则的加号不在这里画：提到 AppRoot 层与应用页共用同一颗，
+        // Tab 用 Crossfade 切换时两边同时存在，各画一颗会叠出"闪一下"。
         actions = {
             GlassIconButton(onClick = { testOpen = true }) {
                 Icon(Icons.Default.PlayArrow, contentDescription = "测试规则")
@@ -374,21 +427,60 @@ fun DispatchScreen(
                 start = 0.dp,
                 end = 0.dp,
                 top = barHeight + 10.dp,
-                bottom = listBottomPadding(100.dp),
+                bottom = listBottomPadding(170.dp),
             ),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            item { SmallTitle("分发规则") }
+
             item {
                 GroupCard {
                     BasicComponent(
-                        title = "新增规则",
-                        summary = "按链接特征指定目标应用与启动方式",
-                        onClick = { editing = -1 },
+                        title = "启用全部规则",
+                        summary = if (rulesEnabled) {
+                            "关闭后所有规则都不生效，配置保留"
+                        } else {
+                            "已全部关闭，链接一律交给浏览器"
+                        },
+                        endActions = {
+                            Switch(
+                                checked = rulesEnabled,
+                                onCheckedChange = { on ->
+                                    rulesEnabled = on
+                                    store.saveRulesEnabled(on)
+                                    scope.launch {
+                                        val json = store.exportJson(store.load())
+                                        withContext(Dispatchers.IO) {
+                                            ScopeManager.publishConfig(context, json)
+                                        }
+                                    }
+
+                                },
+                            )
+                        },
                     )
+                    GroupDivider()
+                    // 官方 SearchBar：胶囊底 + 放大镜 + 自带 SearchCleanup 清除钮，
+                    // 样式和系统搜索框一致，不用自己拼 × 图标
+                    Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                        SearchBar(
+                            inputField = {
+                                InputField(
+                                    query = search,
+                                    onQueryChange = { search = it },
+                                    onSearch = { },
+                                    expanded = false,
+                                    onExpandedChange = { },
+                                    label = "搜索名称或域名",
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            },
+                            expanded = false,
+                            onExpandedChange = { },
+                        ) { }
+                    }
                 }
             }
-
-            item { SmallTitle("分发规则") }
 
             if (rules.isEmpty()) {
                 item {
@@ -401,28 +493,58 @@ fun DispatchScreen(
                     }
                 }
             } else {
-                item {
-                    GroupCard {
-                        rules.forEachIndexed { index, rule ->
-                            if (index > 0) GroupDivider()
-                            CompactRuleRow(
-                                title = rule.name.ifBlank { names[rule.target] ?: rule.target },
-                                summary = "${matchLabel(rule.matchMode)} " +
-                                    "${matchSummary(rule.match)} · ${actionLabel(rule.action)}",
-                                pkg = rule.target,
-                                enabled = rule.enabled,
-                                onToggle = { enabled ->
-                                    val list = rules.toMutableList()
-                                    list[index] = rule.copy(enabled = enabled)
-                                    commit(list)
-                                },
-                                onClick = { editing = index },
+                // 只影响显示顺序：匹配仍按列表原有顺序（顺序即优先级），
+                // 排序不会把某条规则提成更高优先。
+                val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
+                val visible = rules.withIndex()
+                    .filter { (_, r) ->
+                        search.isBlank() ||
+                            r.name.contains(search, true) ||
+                            r.match.contains(search, true) ||
+                            r.target.contains(search, true) ||
+                            (names[r.target] ?: "").contains(search, true)
+                    }
+                    .sortedWith { x, y ->
+                        val nx = x.value.name.ifBlank { names[x.value.target] ?: x.value.target }
+                        val ny = y.value.name.ifBlank { names[y.value.target] ?: y.value.target }
+                        collator.compare(nx, ny)
+                    }
+
+                if (visible.isEmpty()) {
+                    item {
+                        GroupCard {
+                            BasicComponent(
+                                title = "没有匹配的规则",
+                                summary = "换个名称、域名或应用名试试",
                             )
                         }
                     }
+                } else {
+                    item {
+                        GroupCard {
+                            visible.forEachIndexed { i, entry ->
+                                if (i > 0) GroupDivider()
+                                val index = entry.index
+                                val rule = entry.value
+                                CompactRuleRow(
+                                    dimmed = !rulesEnabled,
+                                    title = rule.name.ifBlank { names[rule.target] ?: rule.target },
+                                    summary = "${matchLabel(rule.matchMode)} " +
+                                        "${matchSummary(rule.match)} · ${actionLabel(rule.action)}",
+                                    pkg = rule.target,
+                                    enabled = rule.enabled,
+                                    onToggle = { enabled ->
+                                        val list = rules.toMutableList()
+                                        list[index] = rule.copy(enabled = enabled)
+                                        commit(list)
+                                    },
+                                    onClick = { editing = index },
+                                    onLongClick = { pendingDelete = index },
+                                )
+                            }
+                        }
+                    }
                 }
-
-
             }
 
             item { SmallTitle("说明") }
@@ -445,6 +567,27 @@ fun DispatchScreen(
     }
 }
 
+/**
+ * 名称去重：留空时用目标应用名，重名时在后面补（1）（2）…
+ *
+ * [exclude] 是当前正在编辑的那条在原列表里的下标（新增时传 -1）。
+ */
+private fun uniqueName(
+    rule: DispatchRule,
+    all: List<DispatchRule>,
+    exclude: Int,
+    names: Map<String, String>,
+): String {
+    val base = rule.name.trim().ifBlank { names[rule.target] ?: rule.target }
+    val taken = all.mapIndexedNotNull { i, r ->
+        if (i == exclude) null else r.name.trim()
+    }.toMutableSet()
+    if (base !in taken) return base
+    var n = 1
+    while ("$base（$n）" in taken) n++
+    return "$base（$n）"
+}
+
 /** 单条规则的编辑页。 */
 @Composable
 private fun DispatchEditScreen(
@@ -452,11 +595,13 @@ private fun DispatchEditScreen(
     isNew: Boolean,
     installed: List<InstalledApps.Item>,
     onCancel: () -> Unit,
+    onDelete: () -> Unit,
     onSave: (DispatchRule) -> Unit,
 ) {
     var rule by remember { mutableStateOf(initial) }
     var pickerOpen by remember { mutableStateOf(false) }
     var entryOpen by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     val context = LocalContext.current
     // 目标应用一换就重新探测，结果很少，直接同步查
     val entries = remember(rule.target) { probeEntries(context, rule.target) }
@@ -597,23 +742,16 @@ private fun DispatchEditScreen(
                     endActions = { NxbArrow() },
                     onClick = { pickerOpen = true },
                 )
-                GroupDivider()
-                GlassDropdownPreference(
-                    title = "启动方式",
-                    items = actionItems,
-                    selectedIndex = actionValues.indexOf(rule.action).coerceAtLeast(0),
-                    backdrop = LocalGlassBackdrop.current,
-                    onSelectedIndexChange = { rule = rule.copy(action = actionValues[it]) },
-                )
-                GroupDivider()
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    AppText(
-                        actionDescription(rule.action),
-                        fontSize = 12.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                if (rule.action != DispatchRule.OPEN_COPY) {
+                    GroupDivider()
+                    BasicComponent(
+                        title = "指定入口页面",
+                        summary = rule.activity.ifBlank { "留空则由系统按链接类型解析" },
+                        endActions = { NxbArrow() },
+                        onClick = { entryOpen = true },
                     )
                 }
-                // 触发来源跟匹配模式、启动方式一样是下拉：放在同一张卡里，属于核心选项，不算高级
+                // 触发来源跟匹配模式一样是下拉：放在启动方式之前，改完来源再改动作
                 GroupDivider()
                 GlassDropdownPreference(
                     title = "触发来源",
@@ -634,13 +772,20 @@ private fun DispatchEditScreen(
                         )
                     },
                 )
-                if (rule.action != DispatchRule.OPEN_COPY) {
-                    GroupDivider()
-                    BasicComponent(
-                        title = "指定入口页面",
-                        summary = rule.activity.ifBlank { "留空则由系统按链接类型解析" },
-                        endActions = { NxbArrow() },
-                        onClick = { entryOpen = true },
+                GroupDivider()
+                GlassDropdownPreference(
+                    title = "启动方式",
+                    items = actionItems,
+                    selectedIndex = actionValues.indexOf(rule.action).coerceAtLeast(0),
+                    backdrop = LocalGlassBackdrop.current,
+                    onSelectedIndexChange = { rule = rule.copy(action = actionValues[it]) },
+                )
+                GroupDivider()
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    AppText(
+                        actionDescription(rule.action),
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                 }
             }
@@ -731,7 +876,39 @@ private fun DispatchEditScreen(
                 }
             }
 
+            if (!isNew) {
+                GroupCard(Modifier.padding(top = 10.dp)) {
+                    BasicComponent(
+                        title = "删除这条规则",
+                        summary = "删除后立即生效，规则不可恢复",
+                        onClick = { confirmDelete = true },
+                    )
+                }
+            }
+
             Spacer(Modifier.height(32.dp))
+        }
+    }
+
+    if (confirmDelete) {
+        AppDialog({ confirmDelete = false }) {
+            AppText("删除规则", fontSize = 18.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(8.dp))
+            AppText(
+                "「" + (rule.name.ifBlank { rule.target }) + "」会被删除。",
+                fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                DialogAction("取消", onClick = { confirmDelete = false })
+                DialogAction(
+                    "删除",
+                    onClick = {
+                        confirmDelete = false
+                        onDelete()
+                    },
+                )
+            }
         }
     }
 
@@ -811,18 +988,49 @@ private fun AppPickerDialog(
     onPick: (InstalledApps.Item) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
-    val filtered = remember(installed, query) {
+    // 0=全部 1=用户 2=系统：系统应用默认混在几百条里，分开列才找得到
+    var category by remember { mutableStateOf(0) }
+    val pool = remember(installed, category) {
+        when (category) {
+            1 -> installed.filter { !it.system }
+            2 -> installed.filter { it.system }
+            else -> installed
+        }
+    }
+    val filtered = remember(pool, query) {
         if (query.isBlank()) {
-            installed
+            pool
         } else {
             val q = query.trim()
-            installed.filter { it.label.contains(q, true) || it.pkg.contains(q, true) }
+            pool.filter { it.label.contains(q, true) || it.pkg.contains(q, true) }
         }
     }
 
     AppDialog(onDismiss) {
         AppText("选择目标应用", fontSize = 18.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("全部应用", "用户", "系统").forEachIndexed { index, label ->
+                val on = category == index
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (on) MiuixTheme.colorScheme.primary
+                            else MiuixTheme.colorScheme.surfaceContainer,
+                        )
+                        .clickable { category = index }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    AppText(
+                        label,
+                        fontSize = 13.sp,
+                        color = if (on) Color.White else MiuixTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         TextField(
             value = query,
             onValueChange = { query = it },
@@ -985,6 +1193,7 @@ private fun PrimaryButton(
 }
 
 /** 紧凑规则行：图标 28dp + 两行文字 + 开关，一行约 56dp，规则多时也能一屏看十来条。 */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun CompactRuleRow(
     title: String,
@@ -993,11 +1202,15 @@ private fun CompactRuleRow(
     enabled: Boolean,
     onToggle: (Boolean) -> Unit,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    dimmed: Boolean = false,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            // 总开关关闭时整行压暗：仍然可以点进编辑、也能单独开关，只是明确「现在不生效」
+            .alpha(if (dimmed) 0.4f else 1f)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1013,7 +1226,13 @@ private fun CompactRuleRow(
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         }
-        Switch(checked = enabled, onCheckedChange = onToggle)
+        Switch(
+            checked = enabled,
+            onCheckedChange = onToggle,
+            // 总开关关闭时开关本身也再淡一档，否则那抹蓝色比灰掉的文字还抢眼
+            modifier = Modifier.alpha(if (dimmed) 0.6f else 1f),
+        )
+        NxbArrowStrong()
     }
 }
 

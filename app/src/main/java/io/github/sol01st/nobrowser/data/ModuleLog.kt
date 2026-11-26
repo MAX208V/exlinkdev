@@ -75,9 +75,28 @@ object ModuleLog {
     /**
      * 读取最近的模块日志。
      *
-     * @return 第一个值表示是否成功取到（false 通常是没拿到 root）；第二个值是解析后的条目，新的在前。
+     * @return 第一个值表示是否成功取到（false 表示既没有 hook.log 也没拿到 root）；第二个值是解析后的条目，新的在前。
      */
-    fun fetch(limitLines: Int = 800): Pair<Boolean, List<ModuleLogEntry>> {
+    fun fetch(
+        context: android.content.Context,
+        limitLines: Int = 800,
+    ): Pair<Boolean, List<ModuleLogEntry>> {
+        // 1) 优先读 hook 主动推回来的 hook.log：不需要 root，也不受日志缓冲刷屏影响
+        val fromHook = runCatching {
+            val f = java.io.File(context.filesDir, "hook.log")
+            if (f.exists() && f.length() > 0) {
+                f.readLines().takeLast(limitLines).joinToString("\n")
+            } else {
+                null
+            }
+        }.getOrNull()
+        if (!fromHook.isNullOrBlank()) {
+            val list = parse(fromHook)
+            if (list.isNotEmpty()) return true to list.reversed()
+        }
+
+        // 2) 兜底：有 root 就继续读 logcat（能拿到更早、hook 推送之前的历史）
+
         // 必须是 :D，skip 系列是 DEBUG 级别，用 :I 会把放行原因全过滤掉。
         // 不能用 `-t N`：那个参数取的是「全部日志的最后 N 行」，系统日志动辄十几万行，
         // 模块日志早就被挤出窗口了（实测 -t 3000 只剩 10 行，按 tag 过滤有 54 行）。

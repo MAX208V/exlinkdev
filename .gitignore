@@ -14,3 +14,6 @@ captures/
 # 本地验证产物 / 升级备份，不入库
 *.apk
 .upgrade-backup-*/
+
+# ui 结构改造前的整目录备份
+.backup-*/

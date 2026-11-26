@@ -238,6 +238,12 @@ object UrlUtil {
      * 模板变量：{url} {scheme} {host} {path} {query}，以及提取正则的捕获组 {1} {2}…
      * 规则没有配提取或模板时原样返回，不会把链接变成空串。
      */
+    /**
+     * 展开规则里的目标 URI。
+     *
+     * 点击链路和复制气泡链路都走这里，避免两边读不同字段（历史上点击读 scheme、复制读 template，
+     * 结果同一条规则在复制时永远退回原始 http 链接，表现成「点了能跳、复制只开浏览器」）。
+     */
     fun expandDispatch(url: String, rule: DispatchRule): String {
         var current = url
         if (rule.extract.isNotBlank()) {
@@ -246,10 +252,23 @@ object UrlUtil {
                 current = if (match.groupValues.size > 1) match.groupValues[1] else match.value
             }
         }
-        if (rule.template.isNotBlank()) {
-            current = fillTemplate(rule.template, current, rule.extract)
+        // scheme 是 UI 里编辑的那个字段，template 是旧字段；两个都认，优先 template
+        val tpl = if (rule.template.isNotBlank()) rule.template else rule.scheme
+        if (tpl.isNotBlank()) {
+            // 幂等：url 已经是本模板展开后的结果就原样返回。
+            // 没有这层判断时，点击链路会展开两次——最终地址被当成「原始链接」
+            // 又塞回一次模板参数，出现 taobao://...h5Url=taobao%3A%2F%2F... 这种嵌套。
+            if (alreadyExpanded(current, tpl)) return current
+            current = fillTemplate(tpl, current, rule.extract)
         }
         return current.ifBlank { url }
+    }
+
+    /** url 是否已经是 [template] 展开后的形态（按模板的固定前缀判断）。 */
+    private fun alreadyExpanded(url: String, template: String): Boolean {
+        val prefix = template.substringBefore('{').trimEnd('?', '&', '=', '/')
+        if (prefix.length < 8) return false
+        return url.startsWith(prefix, ignoreCase = true)
     }
 
     /** 把模板里的占位符换成实际值；取不到的变量替换成空串而不是保留原样。 */
@@ -261,6 +280,9 @@ object UrlUtil {
             emptyList()
         }
         var out = template
+            .replace("{url_enc}", runCatching {
+                java.net.URLEncoder.encode(url, "UTF-8")
+            }.getOrDefault(url))
             .replace("{url}", url)
             .replace("{scheme}", uri?.scheme ?: "")
             .replace("{host}", uri?.host ?: "")

@@ -73,55 +73,19 @@ fun SettingsScreen(
     val backupCount = remember { store.backups().size }
 
     // ===== 复制直达 =====
-    // 官方气泡写死 com.android.browser，这里改成跟随系统默认浏览器。
-    var fixBrowser by remember { mutableStateOf(store.loadFixBrowser()) }
     val configScope = rememberCoroutineScope()
 
-    fun persistBrowser(fix: Boolean) {
-        fixBrowser = fix
-        store.saveBrowserFix(fix, "")
-        configScope.launch {
-            val json = store.exportJson(store.load())
-            val ok = withContext(Dispatchers.IO) { ScopeManager.publishConfig(context, json) }
-            if (!ok) toast("配置下发失败：LSPosed 未连接")
-        }
-    }
+    // 用 root 的 am start 加速启动：默认关，关着就完全不碰 su
+    var rootBoost by remember { mutableStateOf(store.loadRootBoost()) }
 
-    // 复制气泡：自绘悬浮窗，命中规则时弹「打开 XX」，可上下拖动
-    var bubbleOn by remember { mutableStateOf(store.loadBubbleOverlay()) }
-    val overlayAllowed = remember { android.provider.Settings.canDrawOverlays(context) }
-
-    fun setBubble(enabled: Boolean) {
-        if (enabled && !android.provider.Settings.canDrawOverlays(context)) {
-            toast("请先授予「显示在其他应用上层」")
-            runCatching {
-                context.startActivity(
-                    android.content.Intent(
-                        android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        android.net.Uri.parse("package:" + context.packageName),
-                    ),
-                )
-            }
-            return
-        }
-        bubbleOn = enabled
-        store.saveBubbleOverlay(enabled)
-        UiPrefs.setBubbleOverlay(context, enabled)
-        if (enabled) {
-            runCatching {
-                context.startForegroundService(
-                    android.content.Intent(context, BubbleOverlayService::class.java),
-                )
-            }
-        } else {
-            runCatching {
-                context.stopService(android.content.Intent(context, BubbleOverlayService::class.java))
-            }
-        }
+    fun setRootBoost(enabled: Boolean) {
+        rootBoost = enabled
+        store.saveRootBoost(enabled)
         configScope.launch {
             val json = store.exportJson(store.load())
             withContext(Dispatchers.IO) { ScopeManager.publishConfig(context, json) }
         }
+        toast(if (enabled) "已开启；首次点气泡会请求 root 授权" else "已关闭，不再使用 su")
     }
 
     // 保活两项都是「系统状态」而不是本地开关：点开关只是跳系统页，回到前台再读真实值。
@@ -260,48 +224,14 @@ fun SettingsScreen(
             item {
                 GroupCard {
                     BasicComponent(
-                        title = "修改复制直达使用的浏览器",
-                        summary = "把「打开网址」气泡里写死的小米浏览器换成系统默认浏览器",
-                        endActions = {
-                            Switch(
-                                checked = fixBrowser,
-                                onCheckedChange = { persistBrowser(it) },
-                            )
-                        },
-                    )
-                    GroupDivider()
-                    BasicComponent(
-                        title = "复制气泡（可拖动）",
-                        summary = if (!overlayAllowed) {
-                            "需要先授予「显示在其他应用上层」权限"
+                        title = "用 root 加速启动",
+                        summary = if (rootBoost) {
+                            "点气泡时先走 su 的 am start；未授权时不影响其他功能"
                         } else {
-                            "命中规则时弹一个「打开 XX」气泡，长按可上下拖动"
+                            "默认不碰 root，靠系统接口启动目标应用"
                         },
                         endActions = {
-                            Switch(
-                                checked = bubbleOn,
-                                onCheckedChange = { setBubble(it) },
-                            )
-                        },
-                    )
-                    GroupDivider()
-                    BasicComponent(
-                        title = "气泡位置复位",
-                        summary = "把「打开 XX」那条气泡的上下拖动位置恢复默认",
-                        onClick = {
-                            runCatching {
-                                val extras = android.os.Bundle().apply { putString("pos", "0,0") }
-                                context.contentResolver.call(
-                                    android.net.Uri.parse(
-                                        "content://" + Constants.CHOOSER_POS_AUTHORITY + "/bubble",
-                                    ),
-                                    "set_bubble",
-                                    null,
-                                    extras,
-                                )
-                            }
-                            UiPrefs.setBubbleY(context, -1)
-                            toast("已复位，下次弹气泡生效")
+                            Switch(checked = rootBoost, onCheckedChange = { setRootBoost(it) })
                         },
                     )
                 }
@@ -330,7 +260,7 @@ fun SettingsScreen(
                 GroupCard {
                     BasicComponent(
                         title = "模块日志",
-                        summary = "查看每次跳转的拦截 / 放行原因（读 logcat 需要 root）",
+                        summary = "查看每次跳转的拦截 / 放行原因",
                         endActions = { NxbArrow() },
                         onClick = onOpenLogs,
                     )

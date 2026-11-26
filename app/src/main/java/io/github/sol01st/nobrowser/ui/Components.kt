@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -228,7 +229,7 @@ fun GroupCard(
     )
 }
 
-/** 官方 chevron：能进入下一级页面的行，末尾统一挂这个（尺寸/颜色照 Miuix GlassPopup）。 */
+/** 官方 chevron：不带开关、只是「点进去看看」的行用这个，视觉上不抢戏。 */
 @Composable
 fun NxbArrow() {
     Icon(
@@ -239,6 +240,31 @@ fun NxbArrow() {
             .size(16.dp),
         tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
     )
+}
+
+/**
+ * 带开关、并且能手动点进下一级的行（应用行 / 规则行）用的箭头。
+ *
+ * 这类行右侧同时有开关和箭头，灰色 chevron 会被开关压住看不清「还能进去」，
+ * 所以换成主色 12% 的圆底 + 主色箭头；设置页那种「点了自动跳系统页」的行不用它。
+ */
+@Composable
+fun NxbArrowStrong() {
+    Box(
+        modifier = Modifier
+            .padding(start = 8.dp)
+            .size(20.dp)
+            .clip(CircleShape)
+            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = MiuixIcons.Basic.ArrowRight,
+            contentDescription = null,
+            modifier = Modifier.size(12.dp),
+            tint = MiuixTheme.colorScheme.primary,
+        )
+    }
 }
 
 /**
@@ -394,7 +420,7 @@ fun InputDialog(
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             DialogAction("取消", onClick = onDismiss)
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(12.dp))
             DialogAction("确定", primary = true, onClick = { if (text.isNotBlank()) onConfirm(text.trim()) })
         }
     }
@@ -452,7 +478,7 @@ fun RuleEditDialog(
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             DialogAction("取消", onClick = onDismiss)
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(12.dp))
             DialogAction(
                 "保存",
                 primary = true,

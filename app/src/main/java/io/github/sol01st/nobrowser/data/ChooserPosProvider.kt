@@ -23,6 +23,10 @@ import io.github.sol01st.nobrowser.core.Constants
  */
 class ChooserPosProvider : ContentProvider() {
 
+    /** 气泡弹窗的全局去重：多个触发源可能同时到达，这里只放行第一次。 */
+    private var lastShowUrl: String = ""
+    private var lastShowAt: Long = 0L
+
     override fun onCreate(): Boolean = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
@@ -67,18 +71,77 @@ class ChooserPosProvider : ContentProvider() {
                 Bundle().apply { putBoolean(KEY_OK, valid) }
             }
 
-            // 复制气泡：Xposed 侧命中规则后调这里，让常驻服务显示自绘悬浮窗
+            // 剪贴板通道心跳：system_server 侧 hook 装成功时写一条开机计时，
+            // 应用侧的兜底 hook 据此判断要不要装（两条互斥，避免同一次复制弹两遍）。
+            METHOD_CHANNEL_GET -> Bundle().apply {
+                putLong(KEY_AT, sp.getLong(Constants.PREFS_KEY_CHANNEL_AT, 0L))
+            }
+
+            METHOD_CHANNEL_SET -> {
+                val at = extras?.getLong(KEY_AT, 0L) ?: 0L
+                if (at > 0L) {
+                    sp.edit().putLong(Constants.PREFS_KEY_CHANNEL_AT, at).commit()
+                }
+                Bundle().apply { putBoolean(KEY_OK, at > 0L) }
+            }
+
+            // 配置兜底读取：system_server 里 getRemotePreferences 可能拿不到，
+            // 那条通道每次复制都会调这里，所以只返回已经落盘的 JSON，不做任何加工。
+            METHOD_CONFIG_GET -> {
+                val json = sp.getString(Constants.PREFS_KEY_RULES, null)
+                Bundle().apply { putString(KEY_JSON, json) }
+            }
+
+            // 复制气泡：Xposed 侧命中规则后调这里，让常驻服务显示自绘悬浮窗。
+            // 三个触发源（系统通道 / 应用通道 / 历史遗留）可能同时到达，这里做主进程统一去重。
             METHOD_SHOW -> {
                 val url = extras?.getString("url")
                 val pkg = extras?.getString("pkg") ?: ""
-                val ok = !url.isNullOrBlank() &&
-                    BubbleOverlayService.show(ctx, pkg, url)
+                val now = System.currentTimeMillis()
+                if (url.isNullOrBlank()) {
+                    Bundle().apply { putBoolean(KEY_OK, false) }
+                } else if (url == lastShowUrl && now - lastShowAt < SHOW_DEDUP_MS) {
+                    Bundle().apply { putBoolean(KEY_OK, false) }
+                } else {
+                    lastShowUrl = url
+                    lastShowAt = now
+                    val ok = BubbleOverlayService.show(ctx, pkg, url)
+                    Bundle().apply { putBoolean(KEY_OK, ok) }
+                }
+            }
+
+            // 宿主进程把判定日志推过来：日志页从此不需要 root 读 logcat。
+            // 只收一行文本，超过上限就滚动截断，写坏了最多丢日志，没有别的副作用。
+            METHOD_LOG_APPEND -> {
+                val line = extras?.getString(KEY_LINE)
+                val ok = !line.isNullOrBlank() && appendLog(ctx, line)
+                Bundle().apply { putBoolean(KEY_OK, ok) }
+            }
+
+            METHOD_LOG_CLEAR -> {
+                val ok = runCatching {
+                    val f = logFile(ctx)
+                    if (f.exists()) f.delete() else true
+                }.getOrDefault(false)
                 Bundle().apply { putBoolean(KEY_OK, ok) }
             }
 
             else -> null
         }
     }
+
+    private fun logFile(ctx: android.content.Context) = java.io.File(ctx.filesDir, "hook.log")
+
+    /** 追加一行日志；超过 256 KB 时只留后半截，避免无限增长。 */
+    private fun appendLog(ctx: android.content.Context, line: String): Boolean = runCatching {
+        val f = logFile(ctx)
+        if (f.length() > LOG_MAX_BYTES) {
+            val kept = f.readLines().takeLast(LOG_KEEP_LINES)
+            f.writeText(kept.joinToString("\n") + "\n")
+        }
+        f.appendText(line + "\n")
+        true
+    }.getOrDefault(false)
 
     private fun parse(raw: String?): Pair<Float, Float>? {
         val parts = raw?.split(',') ?: return null
@@ -128,8 +191,24 @@ class ChooserPosProvider : ContentProvider() {
         const val METHOD_GET_BUBBLE = "get_bubble"
         const val METHOD_SET_BUBBLE = "set_bubble"
         const val METHOD_SHOW = "show"
+        const val METHOD_CHANNEL_GET = "channel_get"
+        const val METHOD_CHANNEL_SET = "channel_set"
+        /** 给 system_server 兜底读配置用：那边 getRemotePreferences 可能拿不到。 */
+        const val METHOD_CONFIG_GET = "config_get"
+        const val KEY_JSON = "json"
         const val KEY_DIAG = "diag"
         const val KEY_POS = "pos"
         const val KEY_OK = "ok"
+        const val KEY_AT = "at"
+
+        const val METHOD_LOG_APPEND = "log_append"
+        const val METHOD_LOG_CLEAR = "log_clear"
+        const val KEY_LINE = "line"
+
+        /** 同一链接 1.5 秒内只弹一次气泡。 */
+        private const val SHOW_DEDUP_MS = 1500L
+
+        private const val LOG_MAX_BYTES = 256L * 1024
+        private const val LOG_KEEP_LINES = 2000
     }
 }

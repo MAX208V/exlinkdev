@@ -63,7 +63,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 模块日志页：把 HookEngine 的判定日志（拦截 / 各种放行原因）列出来，只读，不改规则。
  *
  * 顶部是「日志记录」总开关：关掉后宿主进程不再写日志，同时停止本页的自动刷新。
- * 右上角刷新图标手动拉一次，⋮ 里是次要操作。数据来自 logcat 环形缓冲，需要 root。
+ * 右上角刷新图标手动拉一次，⋮ 里是次要操作。
+ * 数据来自宿主进程推回来的 hook.log，不需要 root；有 root 时会额外读 logcat 补历史。
  */
 @Composable
 fun ModuleLogScreen(onBack: () -> Unit) {
@@ -135,7 +136,7 @@ fun ModuleLogScreen(onBack: () -> Unit) {
                 ScopeManager.publishConfig(context, store.exportJson(store.load()))
             }
             if (!ok) {
-                HintState.show("配置下发失败：LSPosed 未连接，且没有 root 权限")
+                HintState.show("配置下发失败：LSPosed 未连接")
             } else {
                 HintState.show(if (next) "已开启日志记录" else "已关闭日志记录")
             }
@@ -146,12 +147,12 @@ fun ModuleLogScreen(onBack: () -> Unit) {
         if (loading) return
         loading = true
         scope.launch {
-            val (ok, list) = withContext(Dispatchers.IO) { ModuleLog.fetch() }
+            val (ok, list) = withContext(Dispatchers.IO) { ModuleLog.fetch(context) }
             rootOk = ok
             entries = list
             loaded = true
             loading = false
-            if (!ok) HintState.show("读取日志需要 root 权限")
+            if (!ok) HintState.show("还没有日志，先在宿主里点一条链接试试")
         }
     }
 
@@ -264,7 +265,7 @@ fun ModuleLogScreen(onBack: () -> Unit) {
                 item {
                     AppText(
                         if (!rootOk) {
-                            "没拿到 root，读不到 logcat。请确认已在 KernelSU / Magisk 里允许本应用使用 root。"
+                            "还没有日志。先在微信等应用里点一条链接，再回来刷新；日志开关关掉时不会记录。"
                         } else if (entries.isEmpty()) {
                             "还没有判定记录。\n\n到任一已接管的应用里点一次链接，再回到这个页面点右上角刷新即可。"
                         } else {

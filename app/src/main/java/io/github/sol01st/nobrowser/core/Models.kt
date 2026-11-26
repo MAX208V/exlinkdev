@@ -64,8 +64,6 @@ data class TargetApp(
     var builtIn: Boolean = true,
     /** 用户通过 + 号手动添加的应用。 */
     var addedByUser: Boolean = false,
-    /** 命中时先弹选择框，而不是直接交给外部浏览器。 */
-    var askEachTime: Boolean = true,
     /** 被关掉的白名单条目（字符串本身不变，便于旧数据兼容）。 */
     val disabledWhiteUrls: MutableSet<String> = mutableSetOf(),
     /** 常用应用，列表中优先显示。 */
@@ -83,7 +81,6 @@ data class TargetApp(
         put("isUse", enabled)
         put("isUserBuild", !builtIn)
         put("addedByUser", addedByUser)
-        put("askEachTime", askEachTime)
         put("frequent", frequent)
         put("rules", JSONArray().apply { rules.forEach { put(it.toJson()) } })
         put("whiteUrl", JSONArray().apply { whiteUrls.forEach { put(it) } })
@@ -125,7 +122,6 @@ data class TargetApp(
                 enabled = o.optBoolean("isUse", true),
                 builtIn = !o.optBoolean("isUserBuild", false),
                 addedByUser = o.optBoolean("addedByUser", false),
-                askEachTime = o.optBoolean("askEachTime", true),
                 frequent = o.optBoolean("frequent", false),
             )
         }
@@ -251,6 +247,15 @@ object RulesCodec {
     /** 复制气泡：命中规则时用自绘悬浮窗提示（需要悬浮窗权限）。 */
     const val CONFIG_BUBBLE = "bubbleOverlay"
 
+    /** 点击链接时先弹选择框；关闭后命中规则直接跳、未命中直接走浏览器。 */
+    const val CONFIG_ASK_ON_CLICK = "askOnClick"
+
+    /** 全部规则总开关：关掉后所有分发规则都不生效，配置保留。 */
+    const val CONFIG_RULES_ENABLED = "rulesEnabled"
+
+    /** 用 root 的 am start 加速/兜底启动目标应用，默认关闭（不授权 root 也能用）。 */
+    const val CONFIG_ROOT_BOOST = "rootBoost"
+
     fun encode(
         apps: List<TargetApp>,
         logging: Boolean = true,
@@ -258,6 +263,9 @@ object RulesCodec {
         fixBrowser: Boolean = true,
         browserPkg: String = "",
         bubbleOverlay: Boolean = false,
+        askOnClick: Boolean = true,
+        rulesEnabled: Boolean = true,
+        rootBoost: Boolean = false,
     ): String = JSONObject()
         .put("schemaVersion", SCHEMA_VERSION)
         .put("exportedAt", System.currentTimeMillis())
@@ -268,7 +276,53 @@ object RulesCodec {
         .put(CONFIG_FIX_BROWSER, fixBrowser)
         .put(CONFIG_BROWSER_PKG, browserPkg)
         .put(CONFIG_BUBBLE, bubbleOverlay)
+        .put(CONFIG_ASK_ON_CLICK, askOnClick)
+        .put(CONFIG_RULES_ENABLED, rulesEnabled)
+        .put(CONFIG_ROOT_BOOST, rootBoost)
         .toString()
+
+    /** 是否用 root 加速启动，缺省 false。 */
+    fun rootBoostOf(json: String?): Boolean {
+        if (json.isNullOrBlank()) return false
+        return runCatching { JSONObject(json).optBoolean(CONFIG_ROOT_BOOST, false) }.getOrDefault(false)
+    }
+
+    /** 全部规则总开关，缺省 true。 */
+    fun rulesEnabledOf(json: String?): Boolean {
+        if (json.isNullOrBlank()) return true
+        return runCatching {
+            JSONObject(json).optBoolean(CONFIG_RULES_ENABLED, true)
+        }.getOrDefault(true)
+    }
+
+    fun encode(
+        apps: List<TargetApp>,
+        logging: Boolean = true,
+        dispatch: List<DispatchRule> = emptyList(),
+        fixBrowser: Boolean = true,
+        browserPkg: String = "",
+        bubbleOverlay: Boolean = false,
+        askOnClick: Boolean = true,
+    ): String = JSONObject()
+        .put("schemaVersion", SCHEMA_VERSION)
+        .put("exportedAt", System.currentTimeMillis())
+        .put("count", apps.size)
+        .put("logging", logging)
+        .put("list", JSONArray().apply { apps.forEach { put(it.toJson()) } })
+        .put("dispatch", JSONArray().apply { dispatch.forEach { put(it.toJson()) } })
+        .put(CONFIG_FIX_BROWSER, fixBrowser)
+        .put(CONFIG_BROWSER_PKG, browserPkg)
+        .put(CONFIG_BUBBLE, bubbleOverlay)
+        .put(CONFIG_ASK_ON_CLICK, askOnClick)
+        .toString()
+
+    /** 点击时是否先弹选择框，缺省 true（老配置没有这个字段，保持原有「问一下」的行为）。 */
+    fun askOnClickOf(json: String?): Boolean {
+        if (json.isNullOrBlank()) return true
+        return runCatching {
+            JSONObject(json).optBoolean(CONFIG_ASK_ON_CLICK, true)
+        }.getOrDefault(true)
+    }
 
     /** 复制气泡开关，缺省 false（要先让用户授予悬浮窗权限）。 */
     fun bubbleOverlayOf(json: String?): Boolean {
@@ -364,6 +418,12 @@ object Constants {
 
     /** 复制直达「我们自己那条气泡」的拖动偏移（像素，形如 "12,-40"）。 */
     const val PREFS_KEY_BUBBLE_OFFSET = "bubble_offset"
+
+    /**
+     * 系统剪贴板通道的心跳：system_server 侧 hook 装成功时写入 elapsedRealtime。
+     * 应用侧兜底 hook 读它判断要不要装，两条通道互斥。
+     */
+    const val PREFS_KEY_CHANNEL_AT = "clip_channel_at"
 
     /** 选择框位置的读写口：宿主进程写不回远程配置，只能通过这个 provider。 */
     const val CHOOSER_POS_AUTHORITY = "io.github.sol01st.nobrowser.pos"

@@ -124,6 +124,9 @@ class RuleStore(context: Context) {
             RulesCodec.fixBrowserOf(saved),
             RulesCodec.browserPkgOf(saved),
             RulesCodec.bubbleOverlayOf(saved),
+            RulesCodec.askOnClickOf(saved),
+            RulesCodec.rulesEnabledOf(saved),
+            RulesCodec.rootBoostOf(saved),
         )
     }
 
@@ -146,6 +149,9 @@ class RuleStore(context: Context) {
                 fix,
                 pkg,
                 loadBubbleOverlay(),
+                RulesCodec.askOnClickOf(sp.getString(Constants.PREFS_KEY_RULES, null)),
+                RulesCodec.rulesEnabledOf(sp.getString(Constants.PREFS_KEY_RULES, null)),
+                RulesCodec.rootBoostOf(sp.getString(Constants.PREFS_KEY_RULES, null)),
             ),
         ).commit()
     }
@@ -166,6 +172,78 @@ class RuleStore(context: Context) {
                 RulesCodec.fixBrowserOf(saved),
                 RulesCodec.browserPkgOf(saved),
                 enabled,
+                RulesCodec.askOnClickOf(saved),
+                RulesCodec.rulesEnabledOf(saved),
+                RulesCodec.rootBoostOf(saved),
+            ),
+        ).commit()
+    }
+
+    /** 点击链接时是否先弹选择框（全局，替代原来的应用级「每次询问」）。 */
+    fun loadAskOnClick(): Boolean =
+        RulesCodec.askOnClickOf(sp.getString(Constants.PREFS_KEY_RULES, null))
+
+    fun saveAskOnClick(ask: Boolean) {
+        val apps = load()
+        val saved = sp.getString(Constants.PREFS_KEY_RULES, null)
+        sp.edit().putString(
+            Constants.PREFS_KEY_RULES,
+            RulesCodec.encode(
+                apps,
+                UiPrefs.logging(app),
+                loadDispatch(),
+                RulesCodec.fixBrowserOf(saved),
+                RulesCodec.browserPkgOf(saved),
+                RulesCodec.bubbleOverlayOf(saved),
+                ask,
+                RulesCodec.rulesEnabledOf(saved),
+                RulesCodec.rootBoostOf(saved),
+            ),
+        ).commit()
+    }
+
+    /** 用 root 的 am start 加速启动，默认关闭。 */
+    fun loadRootBoost(): Boolean =
+        RulesCodec.rootBoostOf(sp.getString(Constants.PREFS_KEY_RULES, null))
+
+    fun saveRootBoost(enabled: Boolean) {
+        val apps = load()
+        val saved = sp.getString(Constants.PREFS_KEY_RULES, null)
+        sp.edit().putString(
+            Constants.PREFS_KEY_RULES,
+            RulesCodec.encode(
+                apps,
+                UiPrefs.logging(app),
+                loadDispatch(),
+                RulesCodec.fixBrowserOf(saved),
+                RulesCodec.browserPkgOf(saved),
+                RulesCodec.bubbleOverlayOf(saved),
+                RulesCodec.askOnClickOf(saved),
+                RulesCodec.rulesEnabledOf(saved),
+                enabled,
+            ),
+        ).commit()
+    }
+
+    /** 全部规则总开关：关掉后所有分发规则都不生效，配置原样保留。 */
+    fun loadRulesEnabled(): Boolean =
+        RulesCodec.rulesEnabledOf(sp.getString(Constants.PREFS_KEY_RULES, null))
+
+    fun saveRulesEnabled(enabled: Boolean) {
+        val apps = load()
+        val saved = sp.getString(Constants.PREFS_KEY_RULES, null)
+        sp.edit().putString(
+            Constants.PREFS_KEY_RULES,
+            RulesCodec.encode(
+                apps,
+                UiPrefs.logging(app),
+                loadDispatch(),
+                RulesCodec.fixBrowserOf(saved),
+                RulesCodec.browserPkgOf(saved),
+                RulesCodec.bubbleOverlayOf(saved),
+                RulesCodec.askOnClickOf(saved),
+                enabled,
+                RulesCodec.rootBoostOf(saved),
             ),
         ).commit()
     }
