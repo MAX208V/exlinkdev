@@ -51,6 +51,7 @@ object CopyDirectHook {
         installLaunchHook(module, loader)
         installBubbleInsert(module, loader)
         installBubbleDrag(module, loader)
+        installBubbleTouch(module, loader)
     }
 
     // ---------------------------------------------------------------- 插入第二条气泡
@@ -61,6 +62,13 @@ object CopyDirectHook {
             val method = insertMethod(repo) ?: error("insert method not found")
             module.hook(method).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
+                    // 官方那条要在渲染前改：g() 里就把 cue 交给视图了，proceed 之后再改字段对已画的
+                    // 标题/图标无效（第一版放 after 就是这个原因，气泡永远显示小米浏览器）。
+                    val pending = chain.args.getOrNull(0) as? List<*>
+                    if (pending != null) {
+                        runCatching { rewriteOfficialBubbles(module, pending) }
+                            .onFailure { module.log(Log.WARN, TAG, "rewrite official failed: $it") }
+                    }
                     val result = chain.proceed()
                     runCatching { addExtraBubbles(module, chain) }
                         .onFailure { module.log(Log.WARN, TAG, "insert extra failed: $it") }
@@ -104,8 +112,6 @@ object CopyDirectHook {
             if (cue == null) continue
             val url = intentUrlOf(cue) ?: continue
             val rule = UrlUtil.matchDispatch(url, settings.rules, DispatchRule.FROM_COPY) ?: continue
-            // 先按设置把官方那条的浏览器换掉（只动 targetPackage 是小米浏览器的 cue）
-            rewriteOfficialBrowser(module, cue, settings)
             if (officialTarget(cue) == rule.target) {
                 module.log(Log.INFO, TAG, "official bubble already targets " + rule.target)
                 continue
@@ -118,6 +124,15 @@ object CopyDirectHook {
                 module.log(Log.INFO, TAG, "extra bubble -> " + rule.target + " (" + url + ")")
             }.onFailure { module.log(Log.WARN, TAG, "invoke insert failed: $it") }
             inserting.set(false)
+        }
+    }
+
+    private fun rewriteOfficialBubbles(module: XposedModule, cues: List<*>) {
+        val settings = loadSettings(module)
+        if (!settings.fixBrowser) return
+        for (cue in cues) {
+            if (cue == null) continue
+            rewriteOfficialBrowser(module, cue, settings)
         }
     }
 
@@ -269,6 +284,10 @@ object CopyDirectHook {
     /** 已装过拖动的视图，避免 setCue 重复执行时反复包装。 */
     private val dragAttached = java.util.WeakHashMap<Any, Boolean>()
 
+    /** 我们插入的那几条气泡的视图，用来在 onTouchEvent 里区分能不能拖。 */
+    private val ourBubbles: MutableSet<Any> =
+        java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())
+
     /**
      * 只有我们那条气泡可以拖：长按 260ms 之后开始跟随手指，松手把偏移写回 provider。
      *
@@ -287,6 +306,9 @@ object CopyDirectHook {
             module.hook(method).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     runCatching {
+                        // 双保险：g() 里改一次，真正绑到视图前再改一次。
+                        // BubbleView.a(CueData) 是设置气泡内容的地方，这里改一定会生效。
+                        rewriteOfficialBrowser(module, chain.getArg(0) ?: return@runCatching, loadSettings(module))
                         maybeAttachDrag(module, chain.thisObject, chain.getArg(0))
                     }.onFailure { module.log(Log.WARN, TAG, "attach drag failed: $it") }
                     return chain.proceed()
@@ -310,7 +332,8 @@ object CopyDirectHook {
         val saved = readBubbleOffset()
         view.translationX = 0f
         view.translationY = saved.second
-        attachDrag(module, view)
+        ourBubbles.add(view)
+        module.log(Log.INFO, TAG, "drag registered")
         module.log(
             Log.INFO,
             TAG,
@@ -319,69 +342,102 @@ object CopyDirectHook {
         )
     }
 
-    private fun attachDrag(module: XposedModule, view: android.view.View) {
-        var downX = 0f
+    /** 拖动状态：按 view 存一份，长按 220ms 之后才进入拖动。 */
+    private class DragState {
         var downY = 0f
-        var baseX = 0f
         var baseY = 0f
         var armed = false
         var dragging = false
-        val arm = Runnable { armed = true }
+        var arm: Runnable? = null
+    }
 
-        view.setOnTouchListener { v, ev ->
-            when (ev.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN -> {
-                    downX = ev.rawX
-                    downY = ev.rawY
-                    baseX = v.translationX
-                    baseY = v.translationY
-                    armed = false
-                    dragging = false
-                    v.postDelayed(arm, 260)
-                    false
-                }
+    private val dragStates = java.util.WeakHashMap<android.view.View, DragState>()
 
-                android.view.MotionEvent.ACTION_MOVE -> {
-                    if (!armed) {
-                        val slop = 6f * v.resources.displayMetrics.density
-                        if (kotlin.math.abs(ev.rawX - downX) > slop ||
-                            kotlin.math.abs(ev.rawY - downY) > slop
-                        ) {
-                            v.removeCallbacks(arm)
-                        }
-                        return@setOnTouchListener false
+    /**
+     * 直接 hook BubbleView.onTouchEvent，而不是 setOnTouchListener。
+     *
+     * aicr 自己在 onTouchEvent 里处理点击和滑动，listener 返回 false 之后事件会被它消费，
+     * 长按期间很难抢到后续 MOVE（上一版拖不动就是这个原因）。
+     */
+    private fun installBubbleTouch(module: XposedModule, loader: ClassLoader) {
+        runCatching {
+            val bubbleClass =
+                loader.loadClass("com.xiaomi.ai.bubble.core.bubbleview.view.BubbleView")
+            val method = bubbleClass.getDeclaredMethod(
+                "onTouchEvent",
+                android.view.MotionEvent::class.java,
+            )
+            module.hook(method).intercept(object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val view = chain.thisObject
+                    val event = chain.getArg(0) as? android.view.MotionEvent
+                    if (view is android.view.View && event != null && ourBubbles.contains(view)) {
+                        val consumed = runCatching { handleDrag(module, view, event) }
+                            .getOrDefault(false)
+                        if (consumed) return true
                     }
-                    dragging = true
-                    val metrics = v.resources.displayMetrics
-                    // 只允许上下移动：水平位置由系统排版决定，左右拖会和相邻气泡重叠
-                    v.translationY = (baseY + ev.rawY - downY)
-                        .coerceIn(-metrics.heightPixels.toFloat(), metrics.heightPixels.toFloat())
-                    true
+                    return chain.proceed()
                 }
+            })
+            module.log(Log.INFO, TAG, "bubble touch hooked")
+        }.onFailure {
+            module.log(
+                Log.WARN,
+                TAG,
+                "bubble touch unavailable: ${it.javaClass.simpleName} ${it.message}",
+            )
+        }
+    }
 
-                android.view.MotionEvent.ACTION_UP,
-                android.view.MotionEvent.ACTION_CANCEL,
-                -> {
-                    v.removeCallbacks(arm)
-                    armed = false
-                    val wasDragging = dragging
-                    dragging = false
-                    if (wasDragging) {
-                        writeBubbleOffset(v.translationX, v.translationY)
-                        module.log(
-                            Log.INFO,
-                            TAG,
-                            "bubble moved " + v.translationX.toInt() + "," + v.translationY.toInt(),
-                        )
-                        true
-                    } else {
-                        false
+    private fun handleDrag(
+        module: XposedModule,
+        view: android.view.View,
+        event: android.view.MotionEvent,
+    ): Boolean {
+        val state = dragStates.getOrPut(view) { DragState() }
+        when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                state.downY = event.rawY
+                state.baseY = view.translationY
+                state.armed = false
+                state.dragging = false
+                val arm = Runnable { state.armed = true }
+                state.arm = arm
+                view.postDelayed(arm, 220)
+                module.log(Log.INFO, TAG, "drag down")
+                return false
+            }
+
+            android.view.MotionEvent.ACTION_MOVE -> {
+                if (!state.armed) {
+                    val slop = 8f * view.resources.displayMetrics.density
+                    if (kotlin.math.abs(event.rawY - state.downY) > slop) {
+                        state.arm?.let { view.removeCallbacks(it) }
                     }
+                    return false
                 }
+                state.dragging = true
+                val limit = view.resources.displayMetrics.heightPixels.toFloat()
+                view.translationY = (state.baseY + event.rawY - state.downY).coerceIn(-limit, limit)
+                return true
+            }
 
-                else -> false
+            android.view.MotionEvent.ACTION_UP,
+            android.view.MotionEvent.ACTION_CANCEL,
+            -> {
+                state.arm?.let { view.removeCallbacks(it) }
+                state.armed = false
+                val moved = state.dragging
+                state.dragging = false
+                if (moved) {
+                    writeBubbleOffset(0f, view.translationY)
+                    module.log(Log.INFO, TAG, "bubble moved y=" + view.translationY.toInt())
+                    return true
+                }
+                return false
             }
         }
+        return false
     }
 
     private fun bubbleUri(): Uri =
