@@ -520,13 +520,21 @@ object CopyDirectHook {
         }
     }
 
+    /**
+     * 从剪贴板内容里取链接。
+     *
+     * 分享出来的文本几乎都是「标题 + 链接」这种格式（淘宝、京东、抖音、小红书都是），
+     * 直接要求整段以 http 开头会一条都匹配不上，所以这里抓正文里的第一段 http(s) 链接。
+     */
     private fun textOf(value: Any?): String? = runCatching {
         val clip = value as? android.content.ClipData ?: return@runCatching null
         if (clip.itemCount == 0) return@runCatching null
         val item = clip.getItemAt(0)
-        val text = item.text?.toString()
+        val raw = item.text?.toString()
             ?: item.coerceToText(anyContext() ?: return@runCatching null)?.toString()
-        text?.trim()?.takeIf { it.startsWith("http") && it.length <= 4096 }
+        val text = raw?.trim() ?: return@runCatching null
+        val link = Regex("https?://[^\\s\\u4e00-\\u9fa5]+").find(text)?.value ?: text
+        link.trim().takeIf { it.startsWith("http") && it.length <= 4096 }
     }.getOrNull()
 
     private fun notifyClipboard(module: XposedModule, text: String?) {
