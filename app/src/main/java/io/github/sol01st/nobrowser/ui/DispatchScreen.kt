@@ -348,6 +348,7 @@ fun DispatchScreen(
         TestDialog(
             rules = rules,
             names = names,
+            rulesEnabled = rulesEnabled,
             onDismiss = { testOpen = false },
         )
     }
@@ -440,16 +441,16 @@ fun DispatchScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            item { SmallTitle("分发规则") }
+            item { SmallTitle("直达规则") }
 
             item {
                 GroupCard {
                     BasicComponent(
-                        title = "启用全部规则",
+                        title = "规则总开关",
                         summary = if (rulesEnabled) {
-                            "关闭后所有规则都不生效，配置保留"
+                            "关闭后所有直达规则暂停生效，配置保留"
                         } else {
-                            "已全部关闭，链接一律交给浏览器"
+                            "已暂停，链接一律交给浏览器"
                         },
                         endActions = {
                             Switch(
@@ -495,7 +496,7 @@ fun DispatchScreen(
                 item {
                     GroupCard {
                         BasicComponent(
-                            title = "尚未配置分发规则",
+                            title = "尚未配置直达规则",
                             summary = "当前所有链接仍交由系统浏览器打开",
                             onClick = { editing = -1 },
                         )
@@ -1310,9 +1311,13 @@ private fun CompactRuleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            // 总开关关闭时整行压暗：仍然可以点进编辑、也能单独开关，只是明确「现在不生效」
+            // 总开关关闭时：整行压暗、点按不进编辑、开关也不让动；
+            // 但长按删除要留着 —— 暂停期间照样可以清理不要的规则
             .alpha(if (dimmed) 0.4f else 1f)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(
+                onClick = { if (!dimmed) onClick() },
+                onLongClick = onLongClick,
+            )
             .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1330,7 +1335,8 @@ private fun CompactRuleRow(
         }
         Switch(
             checked = enabled,
-            onCheckedChange = onToggle,
+            onCheckedChange = if (dimmed) null else onToggle,
+            enabled = !dimmed,
             // 总开关关闭时开关本身也再淡一档，否则那抹蓝色比灰掉的文字还抢眼
             modifier = Modifier.alpha(if (dimmed) 0.6f else 1f),
         )
@@ -1343,6 +1349,7 @@ private fun CompactRuleRow(
 private fun TestDialog(
     rules: List<DispatchRule>,
     names: Map<String, String>,
+    rulesEnabled: Boolean = true,
     onDismiss: () -> Unit,
 ) {
     var input by remember { mutableStateOf("") }
@@ -1386,6 +1393,7 @@ private fun TestDialog(
                     val raw = input.trim()
                     result = when {
                         raw.isEmpty() -> "先输入链接或一段文本"
+                        !rulesEnabled -> "规则总开关已关闭，实际不会命中任何规则"
                         rules.isEmpty() -> "当前没有启用中的规则，将交由系统浏览器打开"
                         else -> {
                             val hit = UrlUtil.matchDispatch(raw, rules, DispatchRule.FROM_CLICK)
