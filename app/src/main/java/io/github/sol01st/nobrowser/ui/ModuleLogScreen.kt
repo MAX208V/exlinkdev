@@ -137,8 +137,6 @@ fun ModuleLogScreen(onBack: () -> Unit) {
             }
             if (!ok) {
                 HintState.show("配置下发失败：LSPosed 未连接")
-            } else {
-                HintState.show(if (next) "已开启日志记录" else "已关闭日志记录")
             }
         }
     }
@@ -152,7 +150,6 @@ fun ModuleLogScreen(onBack: () -> Unit) {
             entries = list
             loaded = true
             loading = false
-            if (!ok) HintState.show("还没有日志，先在宿主里点一条链接试试")
         }
     }
 

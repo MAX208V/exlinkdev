@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import io.github.sol01st.nobrowser.data.ThemePrefs
+import io.github.sol01st.nobrowser.data.UiPrefs
 
 /**
  * 主界面。自身不导出（`exported=false`），只允许应用内部启动：
@@ -32,5 +33,27 @@ open class MainActivity : ComponentActivity() {
                 AppRoot()
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 设置页那个开关只是把值存下来，真正落到任务上得在这里做：
+        // 冷启动、从后台回来都要重新声明一次，否则任务一变「隐藏」就失效了。
+        applyHideRecents()
+    }
+
+    /** 只能改本应用自己的任务；改别人的需要系统权限，也没这个必要。 */
+    private fun applyHideRecents() {
+        val hide = UiPrefs.hideRecents(this)
+        val job = Runnable {
+            runCatching {
+                getSystemService(android.app.ActivityManager::class.java)
+                    ?.appTasks
+                    ?.forEach { it.setExcludeFromRecents(hide) }
+            }
+        }
+        job.run()
+        // onCreate 时任务可能还没建好，补一次
+        window.decorView.postDelayed(job, 400L)
     }
 }

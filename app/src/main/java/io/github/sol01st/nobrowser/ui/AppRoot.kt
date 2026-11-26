@@ -1,5 +1,6 @@
 package io.github.sol01st.nobrowser.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.draw.alpha
 import androidx.compose.animation.core.animateFloatAsState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -547,6 +548,16 @@ fun AppRoot() {
                     page()
                 }
             }
+            }
+
+            // 返回键：不在首页时先回到首页，首页再按才退到桌面。
+            // 二级页各自有 BackHandler（层级更深、注册更晚，会优先命中），这里只管底栏那四个页面；
+            // 规则页的编辑态也交给 DispatchScreen 自己处理，不然一按就跳到首页会丢掉正在改的规则。
+            BackHandler(
+                enabled = route is Route.Root && tab != Tab.Home &&
+                    !(tab == Tab.Rules && dispatchEditing),
+            ) {
+                tab = Tab.Home
             }
 
             // 首页底栏：0.9.4 的 FloatingNavigationBar，浮层压在内容上，不影响任何页面的可用高度

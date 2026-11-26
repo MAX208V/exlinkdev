@@ -162,6 +162,11 @@ internal object HookEngine {
         val remote = runCatching {
             val prefs = remotePrefs ?: module.getRemotePreferences(Constants.PREFS_NAME)
                 .also { remotePrefs = it }
+            // 框架给的这份配置是「进程内的快照」：主进程写完，本进程不重新读文件就永远
+            // 看旧值（改完规则要 force-stop 宿主就是这么来的）。先尽量让底层重新读一次
+            // （LSPosed 的实现里是 reload()）；拿不到这个方法就维持原来「启动时读一次」
+            // 的行为，不会因此变差。
+            reloadPrefs(prefs)
             prefs.getString(Constants.PREFS_KEY_RULES, null)
         }.getOrNull()
         if (!remote.isNullOrBlank()) return remote
@@ -169,6 +174,28 @@ internal object HookEngine {
             val file = java.io.File(CONFIG_PATH)
             if (file.exists() && file.canRead()) file.readText() else null
         }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    /** 探到过一次 reload() 就缓存 Method，避免每次拦截都做反射查找。 */
+    @Volatile private var reloadMethod: java.lang.reflect.Method? = null
+    @Volatile private var reloadProbed = false
+
+    /**
+     * 让框架给的配置对象重新读一次磁盘。
+     *
+     * LSPosed 的 SharedPreferences 实现内部有一份内存快照，不重新加载的话 getString
+     * 永远返回进程启动时的值——这就是「改完规则要 force-stop 宿主」的来源。不同版本
+     * 的方法名可能不一样，所以按名字探测；探测不到就放弃，退化成原来的行为。
+     */
+    private fun reloadPrefs(prefs: android.content.SharedPreferences) {
+        val method = reloadMethod ?: run {
+            if (reloadProbed) return
+            reloadProbed = true
+            runCatching { prefs.javaClass.getMethod("reload") }
+                .getOrNull()
+                .also { reloadMethod = it } ?: return
+        }
+        runCatching { method.invoke(prefs) }
     }
 
     private fun signatureOf(raw: String?): Int =

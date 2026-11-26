@@ -768,23 +768,13 @@ private fun DispatchEditScreen(
                     },
                     backdrop = LocalGlassBackdrop.current,
                     onSelectedIndexChange = { picked ->
-                        val src = when (picked) {
-                            1 -> DispatchRule.FROM_CLICK
-                            2 -> DispatchRule.FROM_COPY
-                            else -> DispatchRule.FROM_BOTH
-                        }
-                        rule = rule.copy(source = src)
-                        // 两条链路的生效时机不一样：复制是主进程实时读配置，点击走被接管
-                        // 应用里的 hook，读的是那份缓存。直接说明，省得以为设置没保存。
-                        android.widget.Toast.makeText(
-                            context,
-                            when (src) {
-                                DispatchRule.FROM_COPY -> "复制规则立即生效"
-                                DispatchRule.FROM_CLICK -> "点击规则要把被接管的应用关掉重开后才生效"
-                                else -> "复制立即生效；点击要把被接管的应用关掉重开后才生效"
+                        rule = rule.copy(
+                            source = when (picked) {
+                                1 -> DispatchRule.FROM_CLICK
+                                2 -> DispatchRule.FROM_COPY
+                                else -> DispatchRule.FROM_BOTH
                             },
-                            android.widget.Toast.LENGTH_LONG,
-                        ).show()
+                        )
                     },
                 )
                 GroupDivider()
@@ -823,7 +813,7 @@ private fun DispatchEditScreen(
             SmallTitle("高级选项")
             GroupCard {
                 BasicComponent(
-                    title = "展开短链接",
+                    title = "解析短链接",
                     summary = "跟随 302 取得最终地址后再参与匹配",
                     endActions = {
                         Switch(

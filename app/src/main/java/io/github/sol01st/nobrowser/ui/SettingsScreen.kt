@@ -71,6 +71,7 @@ fun SettingsScreen(
 
     // 桌面图标开关的当前状态直接从 PackageManager 读，不额外存 pref，避免和系统不同步
     var launcherVisible by remember { mutableStateOf(LauncherIconManager.isVisible(context)) }
+    var hideRecents by remember { mutableStateOf(UiPrefs.hideRecents(context)) }
     val backupCount = remember { store.backups().size }
 
     // ===== 复制直达 =====
@@ -209,6 +210,30 @@ fun SettingsScreen(
                                 checked = autoStart,
                                 onCheckedChange = {
                                     context.startActivity(KeepAlive.appDetailsIntent(context))
+                                },
+                            )
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "隐藏后台卡片",
+                        summary = if (hideRecents) {
+                            "最近任务里看不到本应用的卡片"
+                        } else {
+                            "开启后，多任务界面不再显示本应用的卡片"
+                        },
+                        endActions = {
+                            Switch(
+                                checked = hideRecents,
+                                onCheckedChange = { hide ->
+                                    hideRecents = hide
+                                    UiPrefs.setHideRecents(context, hide)
+                                    // 立刻作用到当前任务，不用重开应用。appTasks 只包含本应用的，
+                                    // 改别人的任务需要系统权限，这里也没必要。
+                                    runCatching {
+                                        val am = context.getSystemService(android.app.ActivityManager::class.java)
+                                        am?.appTasks?.forEach { it.setExcludeFromRecents(hide) }
+                                    }
                                 },
                             )
                         },

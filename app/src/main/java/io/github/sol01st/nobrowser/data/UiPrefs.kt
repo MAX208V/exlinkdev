@@ -38,6 +38,23 @@ object UiPrefs {
             .commit()
     }
 
+    private const val KEY_HIDE_RECENTS = "hide_recents"
+
+    /**
+     * 隐藏后台卡片：让本应用不出现在最近任务里（进程照常跑，只是不在多任务界面露脸）。
+     * 只影响模块 App 自己，和规则无关。
+     */
+    fun hideRecents(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_HIDE_RECENTS, false)
+
+    fun setHideRecents(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_HIDE_RECENTS, value)
+            .commit()
+    }
+
     private const val KEY_BUBBLE_ON = "bubble_overlay"
     private const val KEY_BUBBLE_Y = "bubble_overlay_y"
 
