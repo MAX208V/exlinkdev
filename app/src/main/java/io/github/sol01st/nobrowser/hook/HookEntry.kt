@@ -24,6 +24,16 @@ class HookEntry : XposedModule() {
         }.onFailure { log(Log.WARN, TAG, "onPackageLoaded failed", it) }
     }
 
+    /**
+     * 系统框架作用域勾上时才会走到这里：hook 剪贴板写入，复制后立刻就能弹气泡，
+     * 不再依赖 aicr 去读剪贴板。
+     */
+    override fun onSystemServerStarting(param: XposedModuleInterface.SystemServerStartingParam) {
+        runCatching {
+            CopyDirectHook.installSystemClipboardTrigger(this, param.classLoader)
+        }.onFailure { log(Log.WARN, TAG, "system clipboard hook failed", it) }
+    }
+
     private companion object {
         const val TAG = "ExLinkNoBrowser"
     }

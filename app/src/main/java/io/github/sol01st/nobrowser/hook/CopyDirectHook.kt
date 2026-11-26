@@ -51,7 +51,7 @@ object CopyDirectHook {
         installLaunchHook(module, loader)
         installBubbleInsert(module, loader)
         installBubbleDrag(module, loader)
-        installBubbleTouch(module, loader)
+        installClipboardTrigger(module, loader)
     }
 
     // ---------------------------------------------------------------- 插入第二条气泡
@@ -69,10 +69,7 @@ object CopyDirectHook {
                         runCatching { rewriteOfficialBubbles(module, pending) }
                             .onFailure { module.log(Log.WARN, TAG, "rewrite official failed: $it") }
                     }
-                    val result = chain.proceed()
-                    runCatching { addExtraBubbles(module, chain) }
-                        .onFailure { module.log(Log.WARN, TAG, "insert extra failed: $it") }
-                    return result
+                    return chain.proceed()
                 }
             })
             module.log(Log.INFO, TAG, "bubble insert hooked")
@@ -309,7 +306,6 @@ object CopyDirectHook {
                         // 双保险：g() 里改一次，真正绑到视图前再改一次。
                         // BubbleView.a(CueData) 是设置气泡内容的地方，这里改一定会生效。
                         rewriteOfficialBrowser(module, chain.getArg(0) ?: return@runCatching, loadSettings(module))
-                        maybeAttachDrag(module, chain.thisObject, chain.getArg(0))
                     }.onFailure { module.log(Log.WARN, TAG, "attach drag failed: $it") }
                     return chain.proceed()
                 }
@@ -464,6 +460,119 @@ object CopyDirectHook {
         }
     }
 
+    // ---------------------------------------------------------------- 剪贴板触发（自绘气泡）
+
+    /** 同一段文本 2 秒内只弹一次：系统写入侧和 aicr 读取侧会各来一次。 */
+    private var lastClipText: String = ""
+    private var lastClipAt: Long = 0L
+
+    /**
+     * aicr 读剪贴板时触发，不需要系统框架作用域。
+     *
+     * 每次复制 aivs 都会读一次剪贴板（日志可证），所以这条兜底已经能覆盖日常使用；
+     * 勾了系统框架时还会额外挂 [installSystemClipboardTrigger]，两条都在时靠去重合并。
+     */
+    private fun installClipboardTrigger(module: XposedModule, loader: ClassLoader) {
+        runCatching {
+            val cm = loader.loadClass("android.content.ClipboardManager")
+            val method = cm.getDeclaredMethod("getPrimaryClip")
+            module.hook(method).intercept(object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val result = chain.proceed()
+                    runCatching { notifyClipboard(module, textOf(result)) }
+                    return result
+                }
+            })
+            module.log(Log.INFO, TAG, "clipboard trigger hooked (aicr)")
+        }.onFailure {
+            module.log(Log.WARN, TAG, "clipboard trigger failed: ${it.javaClass.simpleName} ${it.message}")
+        }
+    }
+
+    /** system_server 侧的剪贴板写入触发（作用域要勾「系统框架」）。 */
+    fun installSystemClipboardTrigger(module: XposedModule, loader: ClassLoader) {
+        runCatching {
+            val cls = loader.loadClass("com.android.server.clipboard.ClipboardService")
+            var count = 0
+            cls.declaredMethods.filter {
+                it.name.startsWith("setPrimaryClip") &&
+                    it.parameterTypes.any { p ->
+                        android.content.ClipData::class.java.isAssignableFrom(p)
+                    }
+            }.forEach { method ->
+                module.hook(method).intercept(object : XposedInterface.Hooker {
+                    override fun intercept(chain: XposedInterface.Chain): Any? {
+                        runCatching {
+                            chain.args.forEach { arg ->
+                                if (arg is android.content.ClipData) {
+                                    notifyClipboard(module, textOf(arg))
+                                }
+                            }
+                        }
+                        return chain.proceed()
+                    }
+                })
+                count++
+            }
+            module.log(Log.INFO, TAG, "system clipboard hooked: $count")
+        }.onFailure {
+            module.log(Log.WARN, TAG, "system clipboard failed: ${it.javaClass.simpleName} ${it.message}")
+        }
+    }
+
+    private fun textOf(value: Any?): String? = runCatching {
+        val clip = value as? android.content.ClipData ?: return@runCatching null
+        if (clip.itemCount == 0) return@runCatching null
+        val item = clip.getItemAt(0)
+        val text = item.text?.toString()
+            ?: item.coerceToText(anyContext() ?: return@runCatching null)?.toString()
+        text?.trim()?.takeIf { it.startsWith("http") && it.length <= 4096 }
+    }.getOrNull()
+
+    private fun notifyClipboard(module: XposedModule, text: String?) {
+        if (text.isNullOrBlank()) return
+        val now = System.currentTimeMillis()
+        if (text == lastClipText && now - lastClipAt < 2000) return
+        lastClipText = text
+        lastClipAt = now
+        val settings = loadSettings(module)
+        if (!settings.bubble) return
+        val rule = UrlUtil.matchDispatch(text, settings.rules, DispatchRule.FROM_COPY) ?: return
+        showBubble(module, rule.target, text)
+    }
+
+    private fun showBubble(module: XposedModule, pkg: String, url: String) {
+        val app = anyContext() ?: return
+        runCatching {
+            val extras = Bundle().apply {
+                putString("url", url)
+                putString("pkg", pkg)
+            }
+            val identity = android.os.Binder.clearCallingIdentity()
+            try {
+                app.contentResolver.call(
+                    Uri.parse("content://" + Constants.CHOOSER_POS_AUTHORITY + "/show"),
+                    "show",
+                    null,
+                    extras,
+                )
+                module.log(Log.INFO, TAG, "bubble show -> " + pkg)
+            } finally {
+                android.os.Binder.restoreCallingIdentity(identity)
+            }
+        }.onFailure { module.log(Log.WARN, TAG, "show bubble failed: $it") }
+    }
+
+    /** system_server 里拿不到 Application，退回 ActivityThread.getSystemContext()。 */
+    private fun anyContext(): android.content.Context? {
+        currentApplication()?.let { return it }
+        return runCatching {
+            val at = Class.forName("android.app.ActivityThread")
+            val thread = at.getMethod("currentActivityThread").invoke(null)
+            at.getMethod("getSystemContext").invoke(thread) as? android.content.Context
+        }.getOrNull()
+    }
+
     // ---------------------------------------------------------------- 点击改写
 
     /**
@@ -538,6 +647,7 @@ object CopyDirectHook {
         val rules: List<DispatchRule>,
         val fixBrowser: Boolean,
         val browserPkg: String,
+        val bubble: Boolean,
     )
 
     /** 规则与设置每次都现读，改了马上生效，不用等 aicr 重启。 */
@@ -548,8 +658,9 @@ object CopyDirectHook {
             RulesCodec.decodeDispatch(json),
             RulesCodec.fixBrowserOf(json),
             RulesCodec.browserPkgOf(json),
+            RulesCodec.bubbleOverlayOf(json),
         )
-    }.getOrElse { Settings(emptyList(), true, "") }
+    }.getOrElse { Settings(emptyList(), true, "", false) }
 
     /** 反射按方法名调用，避免直接依赖 aicr 里的 Gson 类型。 */
     private fun call(target: Any, name: String, vararg args: Any?): Any? = runCatching {

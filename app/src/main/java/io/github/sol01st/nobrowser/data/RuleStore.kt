@@ -123,6 +123,7 @@ class RuleStore(context: Context) {
             dispatch,
             RulesCodec.fixBrowserOf(saved),
             RulesCodec.browserPkgOf(saved),
+            RulesCodec.bubbleOverlayOf(saved),
         )
     }
 
@@ -138,7 +139,34 @@ class RuleStore(context: Context) {
         val apps = load()
         sp.edit().putString(
             Constants.PREFS_KEY_RULES,
-            RulesCodec.encode(apps, UiPrefs.logging(app), loadDispatch(), fix, pkg),
+            RulesCodec.encode(
+                apps,
+                UiPrefs.logging(app),
+                loadDispatch(),
+                fix,
+                pkg,
+                loadBubbleOverlay(),
+            ),
+        ).commit()
+    }
+
+    /** 复制气泡（自绘悬浮窗）开关。 */
+    fun loadBubbleOverlay(): Boolean =
+        RulesCodec.bubbleOverlayOf(sp.getString(Constants.PREFS_KEY_RULES, null))
+
+    fun saveBubbleOverlay(enabled: Boolean) {
+        val apps = load()
+        val saved = sp.getString(Constants.PREFS_KEY_RULES, null)
+        sp.edit().putString(
+            Constants.PREFS_KEY_RULES,
+            RulesCodec.encode(
+                apps,
+                UiPrefs.logging(app),
+                loadDispatch(),
+                RulesCodec.fixBrowserOf(saved),
+                RulesCodec.browserPkgOf(saved),
+                enabled,
+            ),
         ).commit()
     }
 

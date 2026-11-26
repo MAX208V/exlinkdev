@@ -14,6 +14,12 @@
          authority 都查不到，各应用就各记各的位置了。 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- 复制气泡：自绘悬浮窗覆盖在其他应用上方（由设置里的开关引导授权）。 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application
         android:name=".App"
         android:allowBackup="true"
@@ -84,6 +90,16 @@
             android:authorities="io.github.sol01st.nobrowser.pos"
             android:enabled="true"
             android:exported="true" />
+
+        <!-- 复制气泡：常驻前台服务，Xposed 侧通过 provider 的 show 方法触发显示。 -->
+        <service
+            android:name=".data.BubbleOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="clipboard bubble overlay" />
+        </service>
     </application>
 
 </manifest>

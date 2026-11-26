@@ -23,11 +23,13 @@ import androidx.compose.ui.unit.dp
 import io.github.sol01st.nobrowser.BuildConfig
 import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.TargetApp
+import io.github.sol01st.nobrowser.data.BubbleOverlayService
 import io.github.sol01st.nobrowser.data.KeepAlive
 import io.github.sol01st.nobrowser.data.LauncherIconManager
 import io.github.sol01st.nobrowser.data.RuleStore
 import io.github.sol01st.nobrowser.data.ScopeManager
 import io.github.sol01st.nobrowser.data.ThemePrefs
+import io.github.sol01st.nobrowser.data.UiPrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,6 +84,43 @@ fun SettingsScreen(
             val json = store.exportJson(store.load())
             val ok = withContext(Dispatchers.IO) { ScopeManager.publishConfig(context, json) }
             if (!ok) toast("配置下发失败：LSPosed 未连接")
+        }
+    }
+
+    // 复制气泡：自绘悬浮窗，命中规则时弹「打开 XX」，可上下拖动
+    var bubbleOn by remember { mutableStateOf(store.loadBubbleOverlay()) }
+    val overlayAllowed = remember { android.provider.Settings.canDrawOverlays(context) }
+
+    fun setBubble(enabled: Boolean) {
+        if (enabled && !android.provider.Settings.canDrawOverlays(context)) {
+            toast("请先授予「显示在其他应用上层」")
+            runCatching {
+                context.startActivity(
+                    android.content.Intent(
+                        android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:" + context.packageName),
+                    ),
+                )
+            }
+            return
+        }
+        bubbleOn = enabled
+        store.saveBubbleOverlay(enabled)
+        UiPrefs.setBubbleOverlay(context, enabled)
+        if (enabled) {
+            runCatching {
+                context.startForegroundService(
+                    android.content.Intent(context, BubbleOverlayService::class.java),
+                )
+            }
+        } else {
+            runCatching {
+                context.stopService(android.content.Intent(context, BubbleOverlayService::class.java))
+            }
+        }
+        configScope.launch {
+            val json = store.exportJson(store.load())
+            withContext(Dispatchers.IO) { ScopeManager.publishConfig(context, json) }
         }
     }
 
@@ -232,6 +271,21 @@ fun SettingsScreen(
                     )
                     GroupDivider()
                     BasicComponent(
+                        title = "复制气泡（可拖动）",
+                        summary = if (!overlayAllowed) {
+                            "需要先授予「显示在其他应用上层」权限"
+                        } else {
+                            "命中规则时弹一个「打开 XX」气泡，长按可上下拖动"
+                        },
+                        endActions = {
+                            Switch(
+                                checked = bubbleOn,
+                                onCheckedChange = { setBubble(it) },
+                            )
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
                         title = "气泡位置复位",
                         summary = "把「打开 XX」那条气泡的上下拖动位置恢复默认",
                         onClick = {
@@ -246,6 +300,7 @@ fun SettingsScreen(
                                     extras,
                                 )
                             }
+                            UiPrefs.setBubbleY(context, -1)
                             toast("已复位，下次弹气泡生效")
                         },
                     )

@@ -37,4 +37,31 @@ object UiPrefs {
             .putBoolean(KEY_LOG_AUTO_REFRESH, value)
             .commit()
     }
+
+    private const val KEY_BUBBLE_ON = "bubble_overlay"
+    private const val KEY_BUBBLE_Y = "bubble_overlay_y"
+
+    /** 复制气泡（自绘悬浮窗）开关，默认关闭：要用户先去授予悬浮窗权限。 */
+    fun bubbleOverlay(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BUBBLE_ON, false)
+
+    fun setBubbleOverlay(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_BUBBLE_ON, value)
+            .commit()
+    }
+
+    /** 气泡上次被拖到的 Y 像素；-1 表示没拖过，用默认位置。 */
+    fun bubbleY(context: Context): Int =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getInt(KEY_BUBBLE_Y, -1)
+
+    fun setBubbleY(context: Context, y: Int) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_BUBBLE_Y, y)
+            .commit()
+    }
 }

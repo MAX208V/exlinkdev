@@ -67,6 +67,15 @@ class ChooserPosProvider : ContentProvider() {
                 Bundle().apply { putBoolean(KEY_OK, valid) }
             }
 
+            // 复制气泡：Xposed 侧命中规则后调这里，让常驻服务显示自绘悬浮窗
+            METHOD_SHOW -> {
+                val url = extras?.getString("url")
+                val pkg = extras?.getString("pkg") ?: ""
+                val ok = !url.isNullOrBlank() &&
+                    BubbleOverlayService.show(ctx, pkg, url)
+                Bundle().apply { putBoolean(KEY_OK, ok) }
+            }
+
             else -> null
         }
     }
@@ -118,6 +127,7 @@ class ChooserPosProvider : ContentProvider() {
         const val METHOD_DIAG = "diag"
         const val METHOD_GET_BUBBLE = "get_bubble"
         const val METHOD_SET_BUBBLE = "set_bubble"
+        const val METHOD_SHOW = "show"
         const val KEY_DIAG = "diag"
         const val KEY_POS = "pos"
         const val KEY_OK = "ok"
