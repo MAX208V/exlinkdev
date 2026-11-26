@@ -14,6 +14,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -21,10 +22,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.sol01st.nobrowser.BuildConfig
 import io.github.sol01st.nobrowser.core.TargetApp
+import io.github.sol01st.nobrowser.data.BrowserApps
 import io.github.sol01st.nobrowser.data.KeepAlive
 import io.github.sol01st.nobrowser.data.LauncherIconManager
 import io.github.sol01st.nobrowser.data.RuleStore
+import io.github.sol01st.nobrowser.data.ScopeManager
 import io.github.sol01st.nobrowser.data.ThemePrefs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.SmallTitle
@@ -63,6 +69,31 @@ fun SettingsScreen(
     // 桌面图标开关的当前状态直接从 PackageManager 读，不额外存 pref，避免和系统不同步
     var launcherVisible by remember { mutableStateOf(LauncherIconManager.isVisible(context)) }
     val backupCount = remember { store.backups().size }
+
+    // ===== 复制直达 =====
+    // 官方气泡写死 com.android.browser，这里允许换成系统默认或指定浏览器。
+    val browserApps = remember { BrowserApps.load(context) }
+    var fixBrowser by remember { mutableStateOf(store.loadFixBrowser()) }
+    var browserPkg by remember { mutableStateOf(store.loadBrowserPkg()) }
+    val browserLabels = remember(browserApps) {
+        listOf("跟随系统默认") + browserApps.map { it.label }
+    }
+    val browserIndex = remember(browserApps, browserPkg) {
+        val found = browserApps.indexOfFirst { it.packageName == browserPkg }
+        if (found >= 0) found + 1 else 0
+    }
+    val configScope = rememberCoroutineScope()
+
+    fun persistBrowser(fix: Boolean, pkg: String) {
+        fixBrowser = fix
+        browserPkg = pkg
+        store.saveBrowserFix(fix, pkg)
+        configScope.launch {
+            val json = store.exportJson(store.load())
+            val ok = withContext(Dispatchers.IO) { ScopeManager.publishConfig(context, json) }
+            if (!ok) toast("配置下发失败：LSPosed 未连接")
+        }
+    }
 
     // 保活两项都是「系统状态」而不是本地开关：点开关只是跳系统页，回到前台再读真实值。
     // 两个坑：
@@ -190,6 +221,34 @@ fun SettingsScreen(
                                     if (!ok) toast("切换失败，请重试")
                                 },
                             )
+                        },
+                    )
+                }
+            }
+
+            // ===== 复制直达 =====
+            item { SmallTitle("复制直达") }
+            item {
+                GroupCard {
+                    BasicComponent(
+                        title = "修改复制直达使用的浏览器",
+                        summary = "系统默认写死用小米浏览器打开；开启后改用系统默认或下面选定的浏览器",
+                        endActions = {
+                            Switch(
+                                checked = fixBrowser,
+                                onCheckedChange = { persistBrowser(it, browserPkg) },
+                            )
+                        },
+                    )
+                    GroupDivider()
+                    GlassDropdownPreference(
+                        title = "选择打开的浏览器",
+                        items = browserLabels,
+                        selectedIndex = browserIndex,
+                        backdrop = LocalGlassBackdrop.current,
+                        onSelectedIndexChange = { index ->
+                            val pkg = browserApps.getOrNull(index - 1)?.packageName ?: ""
+                            persistBrowser(fixBrowser, pkg)
                         },
                     )
                 }

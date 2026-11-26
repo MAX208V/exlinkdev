@@ -242,10 +242,18 @@ object RulesCodec {
     /** 规则文件格式版本，导入时用于兼容性判断。3 起链路规则带 scope。 */
     const val SCHEMA_VERSION = 3
 
+    /** 复制直达：是否把「点官方气泡」的浏览器换成系统默认/用户选择的浏览器。 */
+    const val CONFIG_FIX_BROWSER = "fixBrowser"
+
+    /** 复制直达：指定浏览器包名，空串表示跟随系统默认浏览器。 */
+    const val CONFIG_BROWSER_PKG = "browserPkg"
+
     fun encode(
         apps: List<TargetApp>,
         logging: Boolean = true,
         dispatch: List<DispatchRule> = emptyList(),
+        fixBrowser: Boolean = true,
+        browserPkg: String = "",
     ): String = JSONObject()
         .put("schemaVersion", SCHEMA_VERSION)
         .put("exportedAt", System.currentTimeMillis())
@@ -253,7 +261,25 @@ object RulesCodec {
         .put("logging", logging)
         .put("list", JSONArray().apply { apps.forEach { put(it.toJson()) } })
         .put("dispatch", JSONArray().apply { dispatch.forEach { put(it.toJson()) } })
+        .put(CONFIG_FIX_BROWSER, fixBrowser)
+        .put(CONFIG_BROWSER_PKG, browserPkg)
         .toString()
+
+    /** 复制直达的浏览器修复开关，缺省 true（官方气泡本来写死小米浏览器）。 */
+    fun fixBrowserOf(json: String?): Boolean {
+        if (json.isNullOrBlank()) return true
+        return runCatching {
+            JSONObject(json).optBoolean(CONFIG_FIX_BROWSER, true)
+        }.getOrDefault(true)
+    }
+
+    /** 复制直达指定的浏览器，空串表示跟随系统默认。 */
+    fun browserPkgOf(json: String?): String {
+        if (json.isNullOrBlank()) return ""
+        return runCatching {
+            JSONObject(json).optString(CONFIG_BROWSER_PKG, "")
+        }.getOrDefault("").trim()
+    }
 
     /** 日志总开关：缺省 true，老配置没有这个字段时继续记录。 */
     fun loggingOf(json: String?): Boolean {
@@ -329,6 +355,15 @@ object Constants {
 
     /** 小米澎湃 AI 引擎，「复制直达」气泡的宿主；接管它不需要系统框架作用域。 */
     const val COPY_DIRECT_HOST = "com.xiaomi.aicr"
+
+    /**
+     * 我们自己插进气泡队列的那条 cue，在 intentUri 里带的标记。
+     * 点击改写只认这个 extra，官方那条一律不动（保持它自己的浏览器语义）。
+     */
+    const val EXTRA_CD_REDIRECT = "exlink_redirect"
+
+    /** 官方复制直达写死的浏览器包名。 */
+    const val XIAOMI_BROWSER = "com.android.browser"
 
     const val LSPD_DB = "/data/adb/lspd/config/modules_config.db"
 }

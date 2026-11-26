@@ -108,9 +108,37 @@ class RuleStore(context: Context) {
     fun save(list: List<TargetApp>) {
         // 同步写：规则很小，apply() 的异步落盘在进程被立刻回收时会丢。
         // 必须把链接去向一并写回，否则每次改宿主规则都会把用户配的去向清空。
+        sp.edit().putString(Constants.PREFS_KEY_RULES, configJson(list, loadDispatch())).commit()
+    }
+
+    /**
+     * 组装完整配置。复制直达的两个设置也要原样带回，
+     * 否则改一次规则就把浏览器设置重置成默认值。
+     */
+    private fun configJson(apps: List<TargetApp>, dispatch: List<DispatchRule>): String {
+        val saved = sp.getString(Constants.PREFS_KEY_RULES, null)
+        return RulesCodec.encode(
+            apps,
+            UiPrefs.logging(app),
+            dispatch,
+            RulesCodec.fixBrowserOf(saved),
+            RulesCodec.browserPkgOf(saved),
+        )
+    }
+
+    /** 复制直达：把官方气泡点击的浏览器换成系统默认/指定浏览器。 */
+    fun loadFixBrowser(): Boolean =
+        RulesCodec.fixBrowserOf(sp.getString(Constants.PREFS_KEY_RULES, null))
+
+    /** 复制直达指定的浏览器，空串表示跟随系统默认。 */
+    fun loadBrowserPkg(): String =
+        RulesCodec.browserPkgOf(sp.getString(Constants.PREFS_KEY_RULES, null))
+
+    fun saveBrowserFix(fix: Boolean, pkg: String) {
+        val apps = load()
         sp.edit().putString(
             Constants.PREFS_KEY_RULES,
-            RulesCodec.encode(list, UiPrefs.logging(app), loadDispatch()),
+            RulesCodec.encode(apps, UiPrefs.logging(app), loadDispatch(), fix, pkg),
         ).commit()
     }
 
@@ -121,14 +149,10 @@ class RuleStore(context: Context) {
     /** 只改链接去向，宿主应用那一半配置原样保留。 */
     fun saveDispatch(rules: List<DispatchRule>) {
         val apps = load()
-        sp.edit().putString(
-            Constants.PREFS_KEY_RULES,
-            RulesCodec.encode(apps, UiPrefs.logging(app), rules),
-        ).commit()
+        sp.edit().putString(Constants.PREFS_KEY_RULES, configJson(apps, rules)).commit()
     }
 
-    fun exportJson(list: List<TargetApp>): String =
-        RulesCodec.encode(list, UiPrefs.logging(app), loadDispatch())
+    fun exportJson(list: List<TargetApp>): String = configJson(list, loadDispatch())
 
     fun importJson(text: String): MutableList<TargetApp>? {
         val list = RulesCodec.decode(text)

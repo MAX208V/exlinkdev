@@ -2,6 +2,7 @@ package io.github.sol01st.nobrowser.hook
 
 import android.app.Application
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
@@ -16,62 +17,201 @@ import org.json.JSONObject
 /**
  * 接管 HyperOS 的「复制直达」气泡（com.xiaomi.aicr，小米澎湃 AI 引擎）。
  *
- * 小米这套的实现是一条协议调用：
- *   ActionCoreProvider.call(method, arg, extras) -> Bundle
- * 响应里 `target_out` 是一段 JSON 字符串，其中 `copyDirectData` 又是一段 JSON，
- * 结构对应 aicr 的 CopyDirectData（title / description / iconUri / intentUri）。
- * 气泡的外观和点击目标都取自这四个字段，所以改这里就能把「在小米浏览器中打开」
- * 换成规则指定的应用，且不碰系统进程、不需要任何额外权限。
+ * 设计目标是「官方气泡原样保留，我们自己再叠一条」：
  *
- * 任何一步拿不到预期结构都原样返回，最差退化成小米原本的行为。
- * 字段与类名在 aicr 4.13.2 上核对过（ActionCoreProvider 与 CopyDirectData 均未混淆）。
+ * 1. 官方那条不碰 —— 改 CueData 只能改 UI，点击执行在 :actionprovider 进程里
+ *    按原始 intentUri 重建 Intent，改了也没用。现在改成在它入队后追加一条自己的。
+ * 2. 追加的气泡用 Gson 深拷贝官方 cue（字段结构天然兼容），只换标题、图标、
+ *    cueId，并在 intentUri 里塞一个 S.exlink_redirect=1 标记。
+ *    气泡样式与位置完全由 aicr 自己排布，不需要悬浮窗权限。
+ * 3. 点击时在 ContextImpl.startActivity 上分两路：
+ *    带标记的 → 换成规则目标应用；不带标记的（官方那条）→ 按设置换浏览器。
+ *
+ * 类名 gn0 / 方法 g 是 aicr 4.13.2 的混淆结果（日志 tag 即为 BubbleRepository）。
+ * 任何一步失败都原样放行，最差退化成小米原本的行为。
  */
 object CopyDirectHook {
 
     private const val TAG = "ExLinkCopyDirect"
 
-    private const val PROVIDER_CLASS =
-        "com.xiaomi.aicr.hce_framework.protocol.action.com.xiaomi.aicr.actionprovider.ActionCoreProvider"
+    /** 气泡仓库类（4.13.2 混淆名）。 */
+    private const val BUBBLE_REPO = "gn0"
 
-    /** 复制直达请求的协议标识，出现在 call() 的第一个参数里。 */
-    private const val ACTION_TAG = "[com.xiaomi.aicr/context/get_copy_direct_data]"
+    /** gn0.g(List<CueData>, kr3)：cue 入队并决定显示哪几条。 */
+    private const val BUBBLE_INSERT = "g"
 
     private var installed = false
+
+    /** 防止自己插入的 cue 再次触发插入（同一线程递归保护）。 */
+    private val inserting = ThreadLocal<Boolean>()
 
     fun install(module: XposedModule, loader: ClassLoader) {
         if (installed) return
         installed = true
+        installLaunchHook(module, loader)
+        installBubbleInsert(module, loader)
+    }
+
+    // ---------------------------------------------------------------- 插入第二条气泡
+
+    private fun installBubbleInsert(module: XposedModule, loader: ClassLoader) {
         runCatching {
-            val clazz = loader.loadClass(PROVIDER_CLASS)
-            val method = clazz.getDeclaredMethod(
-                "call",
-                String::class.java,
-                String::class.java,
-                Bundle::class.java,
-            )
+            val repo = loader.loadClass(BUBBLE_REPO)
+            val method = insertMethod(repo) ?: error("insert method not found")
             module.hook(method).intercept(object : XposedInterface.Hooker {
                 override fun intercept(chain: XposedInterface.Chain): Any? {
                     val result = chain.proceed()
-                    return runCatching { rewrite(module, chain, result) }.getOrDefault(result)
+                    runCatching { addExtraBubbles(module, chain) }
+                        .onFailure { module.log(Log.WARN, TAG, "insert extra failed: $it") }
+                    return result
                 }
             })
-            module.log(Log.INFO, TAG, "hooked ActionCoreProvider.call")
+            module.log(Log.INFO, TAG, "bubble insert hooked")
         }.onFailure {
-            module.log(Log.WARN, TAG, "hook unavailable: ${it.javaClass.simpleName} ${it.message}")
+            module.log(
+                Log.WARN,
+                TAG,
+                "bubble insert unavailable: ${it.javaClass.simpleName} ${it.message}",
+            )
         }
-        installBubbleProbe(module, loader)
-        installLaunchHook(module, loader)
     }
 
+    private fun insertMethod(cls: Class<*>): java.lang.reflect.Method? =
+        cls.declaredMethods.firstOrNull {
+            it.name == BUBBLE_INSERT &&
+                it.parameterCount == 2 &&
+                List::class.java.isAssignableFrom(it.parameterTypes[0])
+        }
+
     /**
-     * 真正决定「点了去哪」的一层。
+     * 官方 cue 入队后，按规则再补一条。
      *
-     * 气泡点击时，cognitionService 里的 CueData 只用来画 UI；实际执行发生在
-     * com.xiaomi.aicr:actionprovider 进程，那边按原始 intentUri 重新构造 Intent
-     * （实测就是 pkg=com.android.browser 的 ACTION_VIEW），所以改 CueData 只能改文字和图标。
+     * 官方那条的目标已经是规则目标时不补（此时它本身就是「在夸克网盘中打开」+ 应用图标，
+     * 再叠一条完全一样的气泡没有意义）。
+     */
+    private fun addExtraBubbles(module: XposedModule, chain: XposedInterface.Chain) {
+        if (inserting.get() == true) return
+        val args = chain.args
+        if (args.size < 2) return
+        val cues = args[0] as? List<*> ?: return
+        val repo = chain.thisObject ?: return
+        val settings = loadSettings(module)
+        if (settings.rules.isEmpty()) return
+        val method = insertMethod(repo.javaClass) ?: return
+
+        for (cue in cues) {
+            if (cue == null) continue
+            val url = intentUrlOf(cue) ?: continue
+            val rule = UrlUtil.matchDispatch(url, settings.rules, DispatchRule.FROM_COPY) ?: continue
+            if (officialTarget(cue) == rule.target) {
+                module.log(Log.INFO, TAG, "official bubble already targets " + rule.target)
+                continue
+            }
+            val clone = cloneCue(module, cue, rule) ?: continue
+            runCatching {
+                inserting.set(true)
+                method.isAccessible = true
+                method.invoke(repo, listOf(clone), args[1])
+                module.log(Log.INFO, TAG, "extra bubble -> " + rule.target + " (" + url + ")")
+            }.onFailure { module.log(Log.WARN, TAG, "invoke insert failed: $it") }
+            inserting.set(false)
+        }
+    }
+
+    /** 从 cue.actions[0].input.in.intentUri 里取原始链接。 */
+    private fun intentUrlOf(cue: Any): String? = runCatching {
+        val actions = cue.javaClass.getDeclaredField("actions").apply { isAccessible = true }
+            .get(cue) as? List<*> ?: return@runCatching null
+        val item = actions.firstOrNull() ?: return@runCatching null
+        val inputEl = call(item, "get", "input") ?: return@runCatching null
+        val input = call(inputEl, "getAsJsonObject") ?: return@runCatching null
+        val inEl = call(input, "get", "in") ?: return@runCatching null
+        val inObj = call(inEl, "getAsJsonObject") ?: return@runCatching null
+        val uriEl = call(inObj, "get", "intentUri") ?: return@runCatching null
+        val intentUri = call(uriEl, "getAsString") as? String ?: return@runCatching null
+        Intent.parseUri(intentUri, Intent.URI_INTENT_SCHEME).dataString
+            ?.takeIf { it.startsWith("http") }
+    }.getOrNull()
+
+    /** 官方 cue 的 display.targetPackage，用来判重。 */
+    private fun officialTarget(cue: Any): String? = runCatching {
+        val display = cue.javaClass.getDeclaredField("display").apply { isAccessible = true }
+            .get(cue) ?: return@runCatching null
+        display.javaClass.getField("targetPackage").get(display) as? String
+    }.getOrNull()
+
+    /**
+     * 深拷贝官方 cue 并改成「打开 XX」。
      *
-     * 这里在 ContextImpl.startActivity 上做最后一道改写：data 是 http、且规则命中
-     * （来源含复制）就换成目标应用的 Intent，没命中原样放行。
+     * 用 Gson 序列化再反序列化，字段增删都能跟随版本，不用手写每个属性。
+     * intentUri 只加一个标记 extra，package 仍指向浏览器 —— 点击时由
+     * startActivity 那一层换成规则目标，这样官方和我们的两条互不影响。
+     */
+    private fun cloneCue(module: XposedModule, cue: Any, rule: DispatchRule): Any? {
+        val app = currentApplication() ?: return null
+        val pm = app.packageManager
+        val info = runCatching { pm.getApplicationInfo(rule.target, 0) }.getOrNull() ?: return null
+        val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(rule.target)
+
+        // 模块自身不依赖 Gson，用 aicr 里的那一份（cue 的 classloader 一定看得到）
+        val raw = cueToJson(cue) ?: return null
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        root.put("cueId", root.optString("cueId") + "#exlink_" + System.currentTimeMillis())
+
+        val display = root.optJSONObject("display") ?: return null
+        display.put("targetPackage", rule.target)
+        display.optJSONObject("briefCard")?.let { brief ->
+            brief.optJSONObject("title")?.put("text", "打开" + label)
+            brief.put(
+                "startIcon",
+                JSONObject().put("type", "application").put("value", rule.target),
+            )
+        }
+
+        val actions = root.optJSONArray("actions")
+        if (actions == null || actions.length() == 0) return null
+        val input = actions.optJSONObject(0)
+            ?.optJSONObject("input")
+            ?.optJSONObject("in") ?: return null
+        val oldUri = input.optString("intentUri", "")
+        val tail = oldUri.lastIndexOf(";end")
+        if (tail < 0) return null
+        // 保留原串里的 launchFlags / open_source，只在 end 前追加标记
+        input.put(
+            "intentUri",
+            oldUri.substring(0, tail) + ";S." + Constants.EXTRA_CD_REDIRECT + "=1" +
+                oldUri.substring(tail),
+        )
+
+        return jsonToCue(root.toString(), cue.javaClass)
+            ?: run {
+                module.log(Log.WARN, TAG, "clone cue failed")
+                null
+            }
+    }
+
+    /** 用 aicr 自带的 Gson 把 cue 序列化成 JSON。 */
+    private fun cueToJson(cue: Any): String? = runCatching {
+        val gsonClass = cue.javaClass.classLoader.loadClass("com.google.gson.Gson")
+        val gson = gsonClass.getDeclaredConstructor().newInstance()
+        gsonClass.getMethod("toJson", Any::class.java).invoke(gson, cue) as? String
+    }.getOrNull()
+
+    private fun jsonToCue(json: String, cls: Class<*>): Any? = runCatching {
+        val gsonClass = cls.classLoader.loadClass("com.google.gson.Gson")
+        val gson = gsonClass.getDeclaredConstructor().newInstance()
+        gsonClass.getMethod("fromJson", String::class.java, Class::class.java)
+            .invoke(gson, json, cls)
+    }.getOrNull()
+
+    // ---------------------------------------------------------------- 点击改写
+
+    /**
+     * 气泡点击时（:actionprovider 进程）的最后一道改写。
+     *
+     * - 我们自己那条（带 [Constants.EXTRA_CD_REDIRECT]）→ 换成规则目标应用；
+     * - 官方那条（package 指小米浏览器，或隐式但来自剪贴板）→ 按设置换浏览器，
+     *   跟随系统默认或用户指定的浏览器包名。
      */
     private fun installLaunchHook(module: XposedModule, loader: ClassLoader) {
         runCatching {
@@ -86,20 +226,31 @@ object CopyDirectHook {
                     val intent = chain.getArg(0) as? Intent ?: return chain.proceed()
                     val data = intent.dataString ?: intent.data?.toString()
                     if (data == null || !data.startsWith("http")) return chain.proceed()
-                    val rule = runCatching {
-                        UrlUtil.matchDispatch(data, loadRules(module), DispatchRule.FROM_COPY)
-                    }.getOrNull()
-                    if (rule == null) {
-                        module.log(Log.INFO, TAG, "launch pass " + intent)
-                        return chain.proceed()
+
+                    val settings = loadSettings(module)
+                    val fixed = if (intent.hasExtra(Constants.EXTRA_CD_REDIRECT)) {
+                        val rule = UrlUtil.matchDispatch(data, settings.rules, DispatchRule.FROM_COPY)
+                            ?: return chain.proceed()
+                        module.log(Log.INFO, TAG, "cd jump -> " + rule.target + " (" + data + ")")
+                        buildIntent(rule, data)
+                    } else {
+                        if (!settings.fixBrowser) return chain.proceed()
+                        val current = intent.component?.packageName ?: intent.`package`
+                        val fromClipboard = intent.getStringExtra("open_source") == "clipboard_open"
+                        val official = current == Constants.XIAOMI_BROWSER ||
+                            (current == null && fromClipboard)
+                        if (!official) return chain.proceed()
+                        val browser = settings.browserPkg.ifBlank { defaultBrowser() }
+                        if (browser.isBlank() || browser == Constants.XIAOMI_BROWSER) {
+                            return chain.proceed()
+                        }
+                        module.log(Log.INFO, TAG, "cd browser -> " + browser + " (" + data + ")")
+                        Intent(intent).apply {
+                            component = null
+                            setPackage(browser)
+                        }
                     }
-                    val fixed = buildIntent(rule, data)
-                    module.log(
-                        Log.INFO,
-                        TAG,
-                        "launch rewrite " + (intent.component?.packageName ?: intent.`package`) +
-                            " -> " + rule.target + " (" + data + ")",
-                    )
+
                     val args = chain.args.toMutableList()
                     args[0] = fixed
                     return chain.proceed(args.toTypedArray())
@@ -111,94 +262,34 @@ object CopyDirectHook {
         }
     }
 
-    /**
-     * 诊断用：气泡真正渲染时拿到的 CueData 才是 UI 数据源。
-     *
-     * 4.13.2 上 ActionProvider 那条链没被触发（复制直达直接走决定框架），
-     * 所以先挂在 BubbleView.a(CueData) 上，把实际数据打出来再决定改哪一层。
-     */
-    private fun installBubbleProbe(module: XposedModule, loader: ClassLoader) {
-        runCatching {
-            val cueClass = loader.loadClass("com.xiaomi.ai.bubble.core.model.CueData")
-            val bubbleClass = loader.loadClass("com.xiaomi.ai.bubble.core.bubbleview.view.BubbleView")
-            val method = bubbleClass.getDeclaredMethod("a", cueClass)
-            module.hook(method).intercept(object : XposedInterface.Hooker {
-                override fun intercept(chain: XposedInterface.Chain): Any? {
-                    val cue = chain.getArg(0)
-                    runCatching {
-                        module.log(Log.INFO, TAG, "bubble=" + describe(cue).take(1200))
-                        val r = rewriteCue(module, cue)
-                        module.log(Log.INFO, TAG, "rewrite result=" + r)
-                    }.onFailure { module.log(Log.WARN, TAG, "rewrite cue failed: $it") }
-                    return chain.proceed()
-                }
-            })
-            module.log(Log.INFO, TAG, "bubble probe hooked")
-        }.onFailure {
-            module.log(Log.WARN, TAG, "bubble probe failed: ${it.javaClass.simpleName} ${it.message}")
-        }
-    }
+    /** 当前系统默认浏览器；解析不到返回空串。 */
+    private fun defaultBrowser(): String = runCatching {
+        val app = currentApplication() ?: return@runCatching ""
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("http://"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        app.packageManager
+            .resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo?.packageName ?: ""
+    }.getOrDefault("")
 
-    /**
-     * 改 CueData：actions 里的 intentUri 决定点击去哪，display 决定气泡长什么样。
-     *
-     * 4.13.2 的复制直达走 resolve_intent（不是 get_copy_direct_data），
-     * 所以真正要在渲染前把这一份数据换掉。
-     */
-    private fun rewriteCue(module: XposedModule, cue: Any?): String {
-        if (cue == null) return "null cue"
-        val actionsField = runCatching {
-            cue.javaClass.getDeclaredField("actions").apply { isAccessible = true }
-        }.getOrNull() ?: return "no actions field"
-        val rawActions = runCatching { actionsField.get(cue) }.getOrNull() ?: return "actions null"
-        val actions = rawActions as? List<*> ?: return "actions type=" + rawActions.javaClass.name
-        if (actions.isEmpty()) return "actions empty"
-        for (i in actions.indices) {
-            // 4.13.2 的 actions 里是 Gson 的 JsonObject，不是 JSON 字符串
-            val item = actions[i] ?: return "item $i null"
-            if (!item.javaClass.name.endsWith("JsonObject")) {
-                return "item $i type=" + item.javaClass.name
-            }
-            val inputEl = call(item, "get", "input") ?: return "item $i no input"
-            val input = call(inputEl, "getAsJsonObject") ?: return "item $i input not object"
-            val inEl = call(input, "get", "in") ?: return "item $i no in"
-            val inObj = call(inEl, "getAsJsonObject") ?: return "item $i in not object"
-            val uriEl = call(inObj, "get", "intentUri") ?: return "item $i no intentUri"
-            val intentUri = call(uriEl, "getAsString") as? String
-                ?: return "item $i intentUri not string"
-            val url = runCatching {
-                Intent.parseUri(intentUri, Intent.URI_INTENT_SCHEME).dataString
-            }.getOrNull()
-            if (url == null || !url.startsWith("http")) return "item $i url=" + url
-            val rules = loadRules(module)
-            val rule = UrlUtil.matchDispatch(url, rules, DispatchRule.FROM_COPY)
-                ?: return "no rule for $url (rules=" + rules.size + ")"
-            val app = currentApplication() ?: return "no app context"
-            val pm = app.packageManager
-            val info = runCatching { pm.getApplicationInfo(rule.target, 0) }.getOrNull()
-                ?: return "target not installed: " + rule.target
-            val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(rule.target)
+    // ---------------------------------------------------------------- 配置
 
-            // JsonObject 本身可变，直接改字段即可，不用替换列表元素
-            //
-            // intentUri 尽量只替换 package，保留原来的 launchFlags / S.open_source：
-            // 用 Intent.toUri 重新生成会丢掉这些参数，小米的 resolve_intent 解析失败后
-            // 会退回原始 URL（也就是又进了小米浏览器）。
-            val newUri = if (
-                rule.action == DispatchRule.OPEN_VIEW &&
-                rule.activity.isBlank() &&
-                intentUri.contains("package=")
-            ) {
-                intentUri.replace(Regex("package=[^;]+"), "package=" + rule.target)
-            } else {
-                buildIntent(rule, url).toUri(Intent.URI_INTENT_SCHEME)
-            }
-            call(inObj, "addProperty", "intentUri", newUri)
-            rewriteDisplay(cue, rule, label, module)
-            return "ok " + rule.target + " (" + newUri.take(120) + ")"
-        }
-        return "no match"
-    }
+    private class Settings(
+        val rules: List<DispatchRule>,
+        val fixBrowser: Boolean,
+        val browserPkg: String,
+    )
+
+    /** 规则与设置每次都现读，改了马上生效，不用等 aicr 重启。 */
+    private fun loadSettings(module: XposedModule): Settings = runCatching {
+        val prefs = module.getRemotePreferences(Constants.PREFS_NAME)
+        val json = prefs.getString(Constants.PREFS_KEY_RULES, null)
+        Settings(
+            RulesCodec.decodeDispatch(json),
+            RulesCodec.fixBrowserOf(json),
+            RulesCodec.browserPkgOf(json),
+        )
+    }.getOrElse { Settings(emptyList(), true, "") }
 
     /** 反射按方法名调用，避免直接依赖 aicr 里的 Gson 类型。 */
     private fun call(target: Any, name: String, vararg args: Any?): Any? = runCatching {
@@ -206,134 +297,6 @@ object CopyDirectHook {
             .firstOrNull { it.name == name && it.parameterCount == args.size }
             ?.invoke(target, *args)
     }.getOrNull()
-
-    private fun rewriteDisplay(
-        cue: Any,
-        rule: DispatchRule,
-        label: String,
-        module: XposedModule,
-    ) {
-        val displayField = cue.javaClass.getDeclaredField("display").apply { isAccessible = true }
-        val display = displayField.get(cue) ?: return
-        val dClass = display.javaClass
-        runCatching {
-            dClass.getField("targetPackage").set(display, rule.target)
-        }.onFailure { module.log(Log.WARN, TAG, "targetPackage: $it") }
-        val brief = runCatching { dClass.getField("briefCard").get(display) }.getOrNull()
-            ?: return module.log(Log.INFO, TAG, "no briefCard")
-        val bClass = brief.javaClass
-        runCatching {
-            val title = bClass.getField("title").get(brief)
-            title?.javaClass?.getField("text")?.set(title, "在" + label + "中打开")
-        }.onFailure { module.log(Log.WARN, TAG, "title: $it") }
-        // 图标必须 type 与 value 成对改：
-        // aicr 的 IconLoader.d(type, value, imageView) 按 type 分派，
-        // 原数据的 type 多是 "url"（抓站点 favicon），只改 value 会被当成网络地址，
-        // 加载失败只能显示占位图。type="application" 的 value 就是包名，
-        // 走 PackageManager.getApplicationIcon，正好是要的效果。
-        runCatching {
-            val iconField = bClass.getField("startIcon")
-            val existing = iconField.get(brief)
-            val icon = existing ?: iconField.type
-                .getConstructor(String::class.java, String::class.java)
-                .newInstance("application", rule.target)
-                .also { iconField.set(brief, it) }
-            val iconClass = icon.javaClass
-            iconClass.getField("type").set(icon, "application")
-            iconClass.getField("value").set(icon, rule.target)
-        }.onFailure { module.log(Log.WARN, TAG, "icon: $it") }
-
-        module.log(
-            Log.INFO,
-            TAG,
-            "display title=" + runCatching {
-                bClass.getField("title").get(brief)?.let {
-                    it.javaClass.getField("text").get(it)
-                }
-            }.getOrNull() + " icon=" + runCatching {
-                val icon = bClass.getField("startIcon").get(brief)
-                    ?: return@runCatching "null"
-                val c = icon.javaClass
-                c.getField("type").get(icon).toString() + ":" +
-                    c.getField("value").get(icon).toString()
-            }.getOrElse { "err " + it.message },
-        )
-    }
-
-    private fun describe(value: Any?): String {
-        if (value == null) return "null"
-        return runCatching {
-            val sb = StringBuilder(value.javaClass.name).append('{')
-            value.javaClass.declaredFields.forEach { f ->
-                if (java.lang.reflect.Modifier.isStatic(f.modifiers)) return@forEach
-                runCatching {
-                    f.isAccessible = true
-                    sb.append(f.name).append('=').append(f.get(value)).append("; ")
-                }
-            }
-            sb.append('}').toString()
-        }.getOrDefault(value.toString())
-    }
-
-    private fun rewrite(module: XposedModule, chain: XposedInterface.Chain, result: Any?): Any? {
-        val action = chain.getArg(0) as? String ?: return result
-        // 诊断阶段放宽到 copy_direct：先确认复制直达到底走哪条 action
-        if (!action.contains("copy_direct")) return result
-        module.log(Log.INFO, TAG, "call action=" + action.take(120) + " result=" + result?.javaClass?.simpleName)
-        if (!action.contains(ACTION_TAG)) return result
-        val response = result as? Bundle ?: return result
-        module.log(Log.INFO, TAG, "bundle keys=" + response.keySet())
-        val targetRaw = response.get("target_out")
-        module.log(Log.INFO, TAG, "target_out=" + targetRaw?.javaClass?.simpleName)
-        val targetText = response.getString("target_out") ?: return result
-        val target = JSONObject(targetText)
-        val copyDirectText = target.optString("copyDirectData", "")
-        if (copyDirectText.isBlank()) {
-            module.log(Log.INFO, TAG, "no copyDirectData, keys=" + target.keys().asSequence().toList())
-            return result
-        }
-        val copyDirect = JSONObject(copyDirectText)
-        val rawIntent = copyDirect.optString("intentUri", "")
-        if (rawIntent.isBlank()) {
-            module.log(Log.INFO, TAG, "no intentUri, keys=" + copyDirect.keys().asSequence().toList())
-            return result
-        }
-        val url = runCatching {
-            Intent.parseUri(rawIntent, Intent.URI_INTENT_SCHEME).dataString
-        }.getOrNull()?.takeIf { it.startsWith("http") }
-        if (url == null) {
-            module.log(Log.INFO, TAG, "url parse failed: " + rawIntent.take(160))
-            return result
-        }
-
-        val rules = loadRules(module)
-        val rule = UrlUtil.matchDispatch(url, rules, DispatchRule.FROM_COPY)
-        if (rule == null) {
-            module.log(Log.INFO, TAG, "no rule for $url (rules=${rules.size})")
-            return result
-        }
-        val app = currentApplication() ?: return result
-        val pm = app.packageManager
-        val info = runCatching { pm.getApplicationInfo(rule.target, 0) }.getOrNull() ?: return result
-        val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(rule.target)
-
-        copyDirect.put("intentUri", buildIntent(rule, url).toUri(Intent.URI_INTENT_SCHEME))
-        copyDirect.put("title", "在" + label + "中打开")
-        copyDirect.put("description", "")
-        if (info.icon != 0) {
-            copyDirect.put("iconUri", "android.resource://" + rule.target + "/" + info.icon)
-        }
-        target.put("copyDirectData", copyDirect.toString())
-        response.putString("target_out", target.toString())
-        module.log(Log.INFO, TAG, "copy direct -> " + rule.target + " (" + url + ")")
-        return response
-    }
-
-    /** 规则在每次命中时现读，改了规则不用等 aicr 重启。 */
-    private fun loadRules(module: XposedModule): List<DispatchRule> = runCatching {
-        val prefs = module.getRemotePreferences(Constants.PREFS_NAME)
-        RulesCodec.decodeDispatch(prefs.getString(Constants.PREFS_KEY_RULES, null))
-    }.getOrDefault(emptyList())
 
     private fun buildIntent(rule: DispatchRule, url: String): Intent {
         val intent = when (rule.action) {
