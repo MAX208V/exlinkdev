@@ -121,9 +121,9 @@ class BubbleOverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             android.graphics.PixelFormat.TRANSLUCENT,
         ).apply {
-            // 贴右边：gravity=END 时 x 是「距右边界」的偏移，和官方气泡一样靠右
+            // 贴右边：gravity=END 时 x 是「距右边界」的偏移，尽量对齐官方气泡
             gravity = Gravity.TOP or Gravity.END
-            x = (16 * resources.displayMetrics.density).toInt()
+            x = (6 * resources.displayMetrics.density).toInt()
             val savedY = UiPrefs.bubbleY(this@BubbleOverlayService)
             y = if (savedY >= 0) savedY else (resources.displayMetrics.heightPixels * 0.62f).toInt()
         }
@@ -146,7 +146,7 @@ class BubbleOverlayService : Service() {
         params = null
     }
 
-    /** 长按 220ms 后才能上下拖动，松手写回位置；短按照常点击。 */
+    /** 长按 250ms 后才能上下拖动（触发时振动反馈），松手写回位置；短按照常点击。 */
     private fun dragListener(): View.OnTouchListener {
         var downRawY = 0f
         var baseY = 0
@@ -161,9 +161,17 @@ class BubbleOverlayService : Service() {
                     armed = false
                     dragging = false
                     view.isPressed = true
-                    val runnable = Runnable { armed = true }
+                    val runnable = Runnable {
+                        armed = true
+                        // 进入拖动状态给一次长按反馈，免得用户不知道抓住了
+                        runCatching {
+                            view.performHapticFeedback(
+                                android.view.HapticFeedbackConstants.LONG_PRESS,
+                            )
+                        }
+                    }
                     arm = runnable
-                    view.postDelayed(runnable, 220)
+                    view.postDelayed(runnable, 250)
                     false
                 }
 
@@ -269,7 +277,7 @@ class BubbleOverlayService : Service() {
         private const val TAG = "ExLinkBubble"
         private const val CHANNEL_ID = "bubble_overlay"
         private const val NOTIFICATION_ID = 1001
-        private const val SHOW_MILLIS = 8000L
+        private const val SHOW_MILLIS = 5000L
 
         @Volatile
         private var instance: BubbleOverlayService? = null
