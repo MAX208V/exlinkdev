@@ -54,6 +54,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import io.github.sol01st.nobrowser.core.LinkRule
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.RadioButton
@@ -86,8 +88,6 @@ import top.yukonga.miuix.kmp.blur.Backdrop
 import androidx.compose.runtime.staticCompositionLocalOf
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.glass.GlassDialog
-import top.yukonga.miuix.kmp.glass.GlassDialogButton
-import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 
 /**
  * 页面玻璃采样源：玻璃对话框 / 玻璃弹层用它采样背后那层内容。
@@ -372,19 +372,56 @@ fun AppDialog(
 }
 
 @Composable
-fun DialogAction(text: String, primary: Boolean = false, onClick: () -> Unit) {
+fun DialogAction(
+    text: String,
+    primary: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     val tap = rememberTapHaptics()
-    GlassDialogButton(
+    // 对话框按钮用 Miuix 原生 Button（HyperOS 风格）：默认态浅灰底黑字，primary 蓝底白字。
+    // 弹窗本身是浅色玻璃，secondaryVariant 的灰和它几乎同色，取消会「融进背景」；
+    // 所以默认态按主题叠一层反差色（与 FieldBox / ScopeSelector 同一套灰），保证能看出按钮块。
+    val normalFill = if (LocalDarkTheme.current) {
+        Color.White.copy(alpha = 0.08f)
+    } else {
+        Color.Black.copy(alpha = 0.06f)
+    }
+    // vertical 收到 6dp，让按钮压回 40dp 高，与系统对话框一致（默认 13dp 会顶到 47dp）。
+    Button(
         onClick = {
             tap()
             onClick()
         },
-        role = if (primary) GlassDialogButtonRole.Primary else GlassDialogButtonRole.Normal,
-        minWidth = 60.dp,
-        insideMargin = PaddingValues(horizontal = 20.dp),
+        modifier = modifier,
+        minWidth = 58.dp,
+        minHeight = 40.dp,
+        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        colors = if (primary) {
+            ButtonDefaults.buttonColorsPrimary()
+        } else {
+            ButtonDefaults.buttonColors(
+                color = normalFill,
+                contentColor = MiuixTheme.colorScheme.onSurface,
+            )
+        },
     ) {
         AppText(text, fontSize = 15.sp, color = LocalContentColor.current)
     }
+}
+
+/**
+ * 对话框按钮行：Miuix 不提供按钮行容器，排布交给调用方。这里统一成「右对齐 + 20dp 间隔」，
+ * 避免各处手写 Spacer 造成间距不一；按钮本身用原生 [Button]，保持 HyperOS 外观。
+ */
+@Composable
+fun DialogActions(content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
 }
 
 @Composable
@@ -430,10 +467,13 @@ fun InputDialog(
         Spacer(Modifier.height(12.dp))
         FieldBox(text, placeholder) { text = it }
         Spacer(Modifier.height(14.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        DialogActions {
             DialogAction("取消", onClick = onDismiss)
-            Spacer(Modifier.width(12.dp))
-            DialogAction("确定", primary = true, onClick = { if (text.isNotBlank()) onConfirm(text.trim()) })
+            DialogAction(
+                "确定",
+                primary = true,
+                onClick = { if (text.isNotBlank()) onConfirm(text.trim()) },
+            )
         }
     }
 }
@@ -488,9 +528,8 @@ fun RuleEditDialog(
         Spacer(Modifier.height(6.dp))
         FieldBox(key, "ExAuto 或 extras key") { key = it }
         Spacer(Modifier.height(14.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        DialogActions {
             DialogAction("取消", onClick = onDismiss)
-            Spacer(Modifier.width(12.dp))
             DialogAction(
                 "保存",
                 primary = true,
@@ -579,7 +618,7 @@ fun CompactConfirmDialog(
     AppDialog(onDismiss) {
         Column(Modifier.fillMaxWidth()) {
             AppText(message, fontSize = 15.sp, maxLines = 2)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            DialogActions {
                 DialogAction(confirmText, primary = true, onClick = onConfirm)
             }
         }
@@ -607,7 +646,7 @@ fun SimpleDialog(
             }
         }
         Spacer(Modifier.height(16.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        DialogActions {
             DialogAction(confirmText, primary = true, onClick = onConfirm)
         }
     }

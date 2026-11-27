@@ -208,13 +208,12 @@ fun AddAppScreen(
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
             Spacer(Modifier.height(16.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            DialogActions {
                 DialogAction("重新检测", onClick = {
                     showAppListTip = false
                     onReload()
                     HintState.show("正在重新读取应用列表…")
                 })
-                Spacer(Modifier.width(4.dp))
                 DialogAction("去授权", primary = true, onClick = {
                     showAppListTip = false
                     markTipShown()

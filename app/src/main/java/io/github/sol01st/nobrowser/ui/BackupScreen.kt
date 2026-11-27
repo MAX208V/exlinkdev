@@ -223,7 +223,7 @@ fun BackupScreen(
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            DialogActions {
                 DialogAction("取消", onClick = { backupPicker = false })
             }
         }

@@ -326,10 +326,7 @@ fun DispatchScreen(
             val title = target?.let { r -> r.name.ifBlank { names[r.target] ?: r.target } } ?: ""
             AppText("「" + title + "」会被删除。", fontSize = 14.sp)
             Spacer(Modifier.height(12.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-            ) {
+            DialogActions {
                 DialogAction("取消", onClick = { pendingDelete = null })
                 DialogAction(
                     "删除",
@@ -386,7 +383,7 @@ fun DispatchScreen(
                 },
             )
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            DialogActions {
                 DialogAction("关闭", onClick = { menuOpen = false })
             }
         }
@@ -1003,10 +1000,11 @@ private fun DispatchEditScreen(
                 fontSize = 14.sp,
             )
             Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            DialogActions {
                 DialogAction("取消", onClick = { confirmDelete = false })
                 DialogAction(
                     "删除",
+                    primary = true,
                     onClick = {
                         confirmDelete = false
                         onDelete()
@@ -1058,7 +1056,7 @@ private fun DispatchEditScreen(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            DialogActions {
                 DialogAction("关闭", onClick = { entryOpen = false })
             }
         }
@@ -1163,7 +1161,7 @@ private fun AppPickerDialog(
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        DialogActions {
             DialogAction("取消", onClick = onDismiss)
         }
     }
@@ -1241,17 +1239,19 @@ private fun CloudImportDialog(
             }
             Spacer(Modifier.height(10.dp))
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        DialogActions {
             DialogAction("关闭", onClick = onDismiss)
-            Spacer(Modifier.width(4.dp))
             DialogAction(
                 if (busy) "获取中…" else "获取",
                 primary = fetched.isEmpty(),
                 onClick = { load() },
             )
             if (fetched.isNotEmpty()) {
-                Spacer(Modifier.width(4.dp))
-                DialogAction("添加 ${fetched.size} 条", primary = true, onClick = { onImport(fetched) })
+                DialogAction(
+                    "添加 ${fetched.size} 条",
+                    primary = true,
+                    onClick = { onImport(fetched) },
+                )
             }
         }
     }
@@ -1383,9 +1383,8 @@ private fun TestDialog(
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
         Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        DialogActions {
             DialogAction("关闭", onClick = onDismiss)
-            Spacer(Modifier.width(4.dp))
             DialogAction(
                 "执行测试",
                 primary = true,
