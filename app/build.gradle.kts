@@ -116,9 +116,6 @@ dependencies {
 
     // 小米焦点通知（超级岛）参数构造。纯 Bundle extras，不需要任何签名权限
     implementation("com.xzakota.hyper.notification:focus-api:1.4")
-    // Shizuku：绕超级岛系统签名验证限制时，要把 XMSF 的网络关一小会儿
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
 
     compileOnly("io.github.libxposed:api:102.0.0")
 

@@ -15,6 +15,11 @@ class HookEntry : XposedModule() {
 
     override fun onPackageLoaded(param: XposedModuleInterface.PackageLoadedParam) {
         runCatching {
+            // 系统界面单独处理：这里只做焦点通知白名单，不参与链接接管
+            if (param.packageName == "com.android.systemui") {
+                FocusWhitelistHook.install(this, param.defaultClassLoader)
+                return
+            }
             HookEngine.onPackageLoaded(this, param.packageName, param.defaultClassLoader)
         }.onFailure { log(Log.WARN, TAG, "onPackageLoaded failed", it) }
     }

@@ -21,12 +21,21 @@ import io.github.sol01st.nobrowser.R
  */
 object IslandNotice {
 
-    fun extras(ctx: Context, title: String, content: String, glow: Boolean): Bundle =
+    fun extras(
+        ctx: Context,
+        title: String,
+        content: String,
+        glow: Boolean,
+        taskId: String,
+    ): Bundle =
         FocusNotification.buildV3 {
             val logo = Icon.createWithResource(ctx, R.drawable.ic_notice_link)
             val logoKey = createPicture("key_logo", logo)
 
-            updatable = true
+            // 每条链接都是一个独立的岛任务：notifyId 相同的话，小米会把后一条当成
+            // 前一条的更新，用户滑掉之后就不再浮出来了。
+            this.notifyId = taskId
+            updatable = false
             ticker = title
             tickerPic = logoKey
             islandFirstFloat = true

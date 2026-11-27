@@ -35,7 +35,7 @@ import io.github.sol01st.nobrowser.data.NoticePrefs
 import io.github.sol01st.nobrowser.data.UiPrefs
 import io.github.sol01st.nobrowser.data.notice.NoticePresenter
 import io.github.sol01st.nobrowser.data.notice.NoticeStyle
-import io.github.sol01st.nobrowser.data.notice.ShizukuBridge
+import io.github.sol01st.nobrowser.data.notice.IslandSupport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,18 +47,8 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/**
- * 通知样式的下拉选项。
- *
- * 实时活动要 API 36，先不放出来；标准通知和小米超级岛已经可用。
- */
-private val noticeOptions: List<Pair<NoticeStyle, String>> = listOf(
-    NoticeStyle.NONE to "无",
-    NoticeStyle.STANDARD to "标准通知",
-    NoticeStyle.MI_ISLAND to "小米超级岛",
-)
 
-private val blockOptions: List<Int> = listOf(100, 150, 200)
+private const val SYSTEM_UI_PKG = "com.android.systemui"
 
 private fun themeTitle(mode: ThemeMode): String = when (mode) {
     ThemeMode.SYSTEM -> "跟随系统"
@@ -87,11 +77,20 @@ fun SettingsScreen(
     // ===== 通知 =====
     var noticeStyle by remember { mutableStateOf(NoticePrefs.style(context)) }
     var pendingStyle by remember { mutableStateOf(NoticeStyle.STANDARD) }
-    var islandBypass by remember { mutableStateOf(NoticePrefs.islandBypass(context)) }
     var islandGlow by remember { mutableStateOf(NoticePrefs.islandGlow(context)) }
-    var blockMs by remember { mutableStateOf(NoticePrefs.islandBlockMs(context)) }
-    var shizukuAlive by remember { mutableStateOf(ShizukuBridge.pingBinder()) }
-    var shizukuReady by remember { mutableStateOf(ShizukuBridge.ready()) }
+    // 设备能力：非小米、没声明超级岛、协议太低时，这一项直接不出现
+    val islandAvailable = remember { IslandSupport.isAvailable(context) }
+    val noticeOptions = remember(islandAvailable) {
+        buildList {
+            add(NoticeStyle.NONE to "无")
+            add(NoticeStyle.STANDARD to "标准通知")
+            if (islandAvailable) add(NoticeStyle.MI_ISLAND to "小米超级岛")
+        }
+    }
+    // 大卡片要在系统界面里放开白名单，所以得勾「系统界面」作用域
+    var systemUiInScope by remember {
+        mutableStateOf(ScopeManager.readScope()?.contains(SYSTEM_UI_PKG) == true)
+    }
 
     fun hasNoticePermission(): Boolean = ContextCompat.checkSelfPermission(
         context,
@@ -300,37 +299,6 @@ fun SettingsScreen(
                     if (noticeStyle == NoticeStyle.MI_ISLAND) {
                         GroupDivider()
                         BasicComponent(
-                            title = "绕过超级岛限制",
-                            summary = if (islandBypass) {
-                                "发通知前把小米推送服务断网 ${blockMs}ms，绕过白名单校验"
-                            } else {
-                                "关闭时大卡片可能不显示：小米只放行白名单里的应用"
-                            },
-                            endActions = {
-                                Switch(
-                                    checked = islandBypass,
-                                    onCheckedChange = { on ->
-                                        islandBypass = on
-                                        NoticePrefs.setIslandBypass(context, on)
-                                        shizukuAlive = ShizukuBridge.pingBinder()
-                                        shizukuReady = ShizukuBridge.ready()
-                                    },
-                                )
-                            },
-                        )
-                        GroupDivider()
-                        GlassDropdownPreference(
-                            title = "断网窗口",
-                            items = blockOptions.map { "${it}ms" },
-                            selectedIndex = blockOptions.indexOf(blockMs).coerceAtLeast(0),
-                            backdrop = LocalGlassBackdrop.current,
-                            onSelectedIndexChange = { index ->
-                                blockMs = blockOptions[index]
-                                NoticePrefs.setIslandBlockMs(context, blockMs)
-                            },
-                        )
-                        GroupDivider()
-                        BasicComponent(
                             title = "外发光",
                             summary = if (islandGlow) "岛边缘带一圈光晕" else "默认不发光",
                             endActions = {
@@ -345,22 +313,32 @@ fun SettingsScreen(
                         )
                         GroupDivider()
                         BasicComponent(
-                            title = "Shizuku",
-                            summary = when {
-                                !shizukuAlive -> "未安装或未运行 · 大卡片需要它才能绕过校验"
-                                shizukuReady -> "已授权 · 发通知前会短暂断开小米推送的网络"
-                                else -> "未授权 · 点此申请"
+                            title = if (systemUiInScope) {
+                                "系统界面作用域"
+                            } else {
+                                "需要勾选系统界面作用域"
                             },
-                            endActions = { NxbArrow() },
+                            summary = if (systemUiInScope) {
+                                "已勾选 · 改动作用域后要重启系统界面才会生效"
+                            } else {
+                                "大卡片要放开系统界面里的白名单判定，点一下自动加入"
+                            },
+                            endActions = { if (!systemUiInScope) NxbArrow() },
                             onClick = {
-                                when {
-                                    !shizukuAlive -> toast("未检测到 Shizuku，请先安装并启动")
-                                    shizukuReady -> toast("Shizuku 已授权")
-                                    else -> {
-                                        ShizukuBridge.requestPermission()
-                                        toast("请在 Shizuku 弹窗里允许，再退出重进设置页刷新")
-                                    }
+                                if (systemUiInScope) {
+                                    toast("已勾选，无需重复添加")
+                                    return@BasicComponent
                                 }
+                                val ok = ScopeManager.setScope(SYSTEM_UI_PKG, true)
+                                systemUiInScope =
+                                    ScopeManager.readScope()?.contains(SYSTEM_UI_PKG) == true
+                                toast(
+                                    if (ok || systemUiInScope) {
+                                        "已加入作用域，重启系统界面后生效"
+                                    } else {
+                                        "加入失败，请到 LSPosed 里手动勾选「系统界面」"
+                                    },
+                                )
                             },
                         )
                     }

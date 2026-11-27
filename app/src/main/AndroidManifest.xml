@@ -20,9 +20,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Shizuku：超级岛绕过限制时，以 shell 身份把 com.xiaomi.xmsf 的网络短暂关掉 -->
-    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
-
     <application
         android:name=".App"
         android:allowBackup="true"
@@ -100,15 +97,6 @@
             android:authorities="io.github.sol01st.nobrowser.pos"
             android:enabled="true"
             android:exported="true" />
-
-        <!-- Shizuku 的 binder 通道：server 通过这个 provider 把 binder 送进来。
-             不声明的话 Shizuku 的静态 binder 永远为空，R8 会把整条调用链当死代码删掉。 -->
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="io.github.sol01st.nobrowser.shizuku"
-            android:enabled="true"
-            android:exported="true"
-            android:multiprocess="false" />
 
         <!-- 复制气泡：常驻前台服务，Xposed 侧通过 provider 的 show 方法触发显示。 -->
         <service

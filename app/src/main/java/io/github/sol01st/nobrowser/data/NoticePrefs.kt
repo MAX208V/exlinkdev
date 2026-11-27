@@ -13,13 +13,8 @@ object NoticePrefs {
     private const val FILE = "nxb_ui"
 
     private const val KEY_STYLE = "notice_style"
-    private const val KEY_ISLAND_BYPASS = "notice_island_bypass"
     private const val KEY_ISLAND_GLOW = "notice_island_glow"
-    private const val KEY_ISLAND_BLOCK_MS = "notice_island_block_ms"
-
-    /** 断网进行中的标记。进程在窗口内被杀时，下次启动靠它把 XMSF 的网络放回来。 */
-    private const val KEY_BLOCK_UID = "notice_block_uid"
-    private const val KEY_BLOCK_AT = "notice_block_at"
+    private const val KEY_NOTICE_SEQ = "notice_seq"
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -30,13 +25,6 @@ object NoticePrefs {
         sp(ctx).edit().putString(KEY_STYLE, value.key).commit()
     }
 
-    /** 绕过超级岛系统签名验证限制（需要 Shizuku）。默认关。 */
-    fun islandBypass(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_ISLAND_BYPASS, false)
-
-    fun setIslandBypass(ctx: Context, value: Boolean) {
-        sp(ctx).edit().putBoolean(KEY_ISLAND_BYPASS, value).commit()
-    }
-
     /** 超级岛外发光。默认关。 */
     fun islandGlow(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_ISLAND_GLOW, false)
 
@@ -44,28 +32,17 @@ object NoticePrefs {
         sp(ctx).edit().putBoolean(KEY_ISLAND_GLOW, value).commit()
     }
 
-    /** 断网窗口时长（毫秒），默认 100。 */
-    fun islandBlockMs(ctx: Context): Int = sp(ctx).getInt(KEY_ISLAND_BLOCK_MS, 100)
-
-    fun setIslandBlockMs(ctx: Context, value: Int) {
-        sp(ctx).edit().putInt(KEY_ISLAND_BLOCK_MS, value.coerceIn(50, 500)).commit()
-    }
-
-    fun blockedUid(ctx: Context): Int = sp(ctx).getInt(KEY_BLOCK_UID, 0)
-
-    fun blockedAt(ctx: Context): Long = sp(ctx).getLong(KEY_BLOCK_AT, 0L)
-
-    fun markBlocked(ctx: Context, uid: Int) {
-        sp(ctx).edit()
-            .putInt(KEY_BLOCK_UID, uid)
-            .putLong(KEY_BLOCK_AT, System.currentTimeMillis())
-            .commit()
-    }
-
-    fun clearBlocked(ctx: Context) {
-        sp(ctx).edit()
-            .putInt(KEY_BLOCK_UID, 0)
-            .putLong(KEY_BLOCK_AT, 0L)
-            .commit()
+    /**
+     * 通知 id / 岛任务 id 的自增序号，落到磁盘。
+     *
+     * 为什么必须持久化：小米对同一个 notification id 的通知，一旦被用户滑掉，
+     * 后续 notify 只当内容更新，不再浮出岛。序号只放内存的话，进程一重启就归零，
+     * 新装的用户第一条通知很可能正好撞上被滑掉的那个 id，表现就是「怎么都不弹」。
+     */
+    fun nextSeq(ctx: Context): Int {
+        val prefs = sp(ctx)
+        val next = (prefs.getInt(KEY_NOTICE_SEQ, 0) + 1) % 500
+        prefs.edit().putInt(KEY_NOTICE_SEQ, next).commit()
+        return if (next == 0) 1 else next
     }
 }
