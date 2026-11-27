@@ -1,5 +1,9 @@
 package io.github.sol01st.nobrowser.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import io.github.sol01st.nobrowser.BuildConfig
 import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.TargetApp
@@ -26,7 +31,10 @@ import io.github.sol01st.nobrowser.data.RootShell
 import io.github.sol01st.nobrowser.data.RuleStore
 import io.github.sol01st.nobrowser.data.ScopeManager
 import io.github.sol01st.nobrowser.data.ThemePrefs
+import io.github.sol01st.nobrowser.data.NoticePrefs
 import io.github.sol01st.nobrowser.data.UiPrefs
+import io.github.sol01st.nobrowser.data.notice.NoticePresenter
+import io.github.sol01st.nobrowser.data.notice.NoticeStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,6 +45,17 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+/**
+ * 通知样式的下拉选项。
+ *
+ * 现在只放「无」和「标准通知」：实时活动要 API 36、小米超级岛要走 Shizuku 绕过，
+ * 两档都还没接上，先不出现在列表里，免得选了没反应。
+ */
+private val noticeOptions: List<Pair<NoticeStyle, String>> = listOf(
+    NoticeStyle.NONE to "无",
+    NoticeStyle.STANDARD to "标准通知",
+)
 
 private fun themeTitle(mode: ThemeMode): String = when (mode) {
     ThemeMode.SYSTEM -> "跟随系统"
@@ -61,6 +80,47 @@ fun SettingsScreen(
     var launcherVisible by remember { mutableStateOf(LauncherIconManager.isVisible(context)) }
     var hideRecents by remember { mutableStateOf(UiPrefs.hideRecents(context)) }
     val backupCount = remember { store.backups().size }
+
+    // ===== 通知 =====
+    var noticeStyle by remember { mutableStateOf(NoticePrefs.style(context)) }
+    var pendingStyle by remember { mutableStateOf(NoticeStyle.STANDARD) }
+
+    fun hasNoticePermission(): Boolean = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.POST_NOTIFICATIONS,
+    ) == PackageManager.PERMISSION_GRANTED
+
+    fun applyNoticeStyle(style: NoticeStyle) {
+        noticeStyle = style
+        NoticePrefs.setStyle(context, style)
+    }
+
+    // 用户选了非「无」才去要权限：一进设置页就弹框太粗暴
+    val noticePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            applyNoticeStyle(pendingStyle)
+        } else {
+            // 被系统标成 USER_FIXED 时再调一次 requestPermission 也不会弹框，只能去设置页开。
+            // 判断依据：Activity 明确表示「不该再问了」。
+            val activity = context as? android.app.Activity
+            val canAskAgain = activity?.shouldShowRequestPermissionRationale(
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == true
+            if (canAskAgain) {
+                toast("未授予通知权限，保持「无」")
+            } else {
+                runCatching {
+                    context.startActivity(
+                        android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName),
+                    )
+                }
+                toast("去通知设置里打开 ExLink 的通知，再回来选一次")
+            }
+        }
+    }
 
     // ===== 复制直达 =====
     val configScope = rememberCoroutineScope()
@@ -198,6 +258,54 @@ fun SettingsScreen(
                         },
                         endActions = {
                             Switch(checked = rootBoost, onCheckedChange = { setRootBoost(it) })
+                        },
+                    )
+                }
+            }
+
+            // ===== 通知 =====
+            item { SmallTitle("通知") }
+            item {
+                GroupCard {
+                    GlassDropdownPreference(
+                        title = "通知样式",
+                        items = noticeOptions.map { it.second },
+                        selectedIndex = noticeOptions.indexOfFirst { it.first == noticeStyle }
+                            .coerceAtLeast(0),
+                        backdrop = LocalGlassBackdrop.current,
+                        onSelectedIndexChange = { index ->
+                            val picked = noticeOptions[index].first
+                            if (picked == NoticeStyle.NONE) {
+                                applyNoticeStyle(picked)
+                            } else if (hasNoticePermission()) {
+                                applyNoticeStyle(picked)
+                            } else {
+                                // 先记下来，授权回来再落盘：没权限却存成「标准通知」的话，
+                                // 之后的复制会静默失败，用户会以为功能坏了。
+                                pendingStyle = picked
+                                noticePermissionLauncher.launch(
+                                    Manifest.permission.POST_NOTIFICATIONS,
+                                )
+                            }
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "发送测试通知",
+                        summary = if (noticeStyle == NoticeStyle.NONE) {
+                            "先选一个通知样式"
+                        } else {
+                            "用一条示例链接验证通知能否显示"
+                        },
+                        onClick = {
+                            when {
+                                noticeStyle == NoticeStyle.NONE -> toast("先选一个通知样式")
+                                !hasNoticePermission() -> toast("还没有通知权限")
+                                else -> {
+                                    NoticePresenter.push(context, "", "https://example.com/test")
+                                    toast("已发送，下拉通知栏看看")
+                                }
+                            }
                         },
                     )
                 }

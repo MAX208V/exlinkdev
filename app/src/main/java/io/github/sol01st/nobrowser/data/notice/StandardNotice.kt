@@ -1,0 +1,59 @@
+package io.github.sol01st.nobrowser.data.notice
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import io.github.sol01st.nobrowser.R
+
+/**
+ * 标准通知：状态栏显示 ExLink 的小图标，下拉能看见「确定打开 XX」，点一下直接跳。
+ *
+ * 刻意用 IMPORTANCE_DEFAULT + 静音 + 不显示角标：复制一次链接就响一下会很烦，
+ * 这条通知的作用只是「留一个入口」。
+ */
+object StandardNotice {
+
+    const val CHANNEL_ID = "nxb_link_notice"
+
+    /** 固定 id：新链接覆盖旧的，下拉列表里永远只有一条 ExLink 提醒。 */
+    const val NOTICE_ID = 20110
+
+    fun ensureChannel(ctx: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "链接提醒",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "复制到链接时提醒可以直接跳到对应应用"
+            setShowBadge(false)
+            enableVibration(false)
+            setSound(null, null)
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    fun build(
+        ctx: Context,
+        title: String,
+        text: String,
+        contentIntent: PendingIntent?,
+    ): Notification = NotificationCompat.Builder(ctx, CHANNEL_ID)
+        .setSmallIcon(R.drawable.ic_notice_link)
+        .setContentTitle(title)
+        .setContentText(text)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+        .setContentIntent(contentIntent)
+        .setAutoCancel(true)
+        .setOnlyAlertOnce(true)
+        .setSilent(true)
+        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .build()
+}

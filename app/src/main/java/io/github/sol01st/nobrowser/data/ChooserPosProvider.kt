@@ -7,6 +7,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import io.github.sol01st.nobrowser.core.Constants
+import io.github.sol01st.nobrowser.data.notice.NoticePresenter
 
 /**
  * 选择框位置的跨进程读写通道。
@@ -108,6 +109,8 @@ class ChooserPosProvider : ContentProvider() {
                     lastShowUrl = url
                     lastShowAt = now
                     val ok = BubbleOverlayService.show(ctx, pkg, url, auto)
+                    // 气泡和通知并存：通知失败不影响气泡，反过来也一样
+                    NoticePresenter.push(ctx, pkg, url)
                     Bundle().apply { putBoolean(KEY_OK, ok) }
                 }
             }
