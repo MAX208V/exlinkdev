@@ -247,15 +247,25 @@ fun HomeScreen(
                     }
                 }
 
-                item { SmallTitle("说明") }
-                item {
-                    GroupCard {
-                        BasicComponent(
-                            title = "只想保留点击选择",
-                            summary = "去「规则」页关掉「规则总开关」，复制直达暂停，点链接仍然弹胶囊",
-                        )
-                    }
+            item { SmallTitle("说明") }
+            item {
+                GroupCard {
+                    BasicComponent(
+                        title = "未命中的链接不受影响",
+                        summary = "规则没命中的链接，还按原来的方式打开（一般是系统浏览器）",
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "直达规则与拦截规则相互独立",
+                        summary = "「应用」页决定哪些跳转被拦截，「规则」页决定拦截后的去向",
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "只想保留点击选择",
+                        summary = "去「规则」页关掉「规则总开关」，复制直达暂停，点链接仍然弹胶囊",
+                    )
                 }
+            }
             }
         }
     }

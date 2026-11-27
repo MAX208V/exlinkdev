@@ -23,12 +23,17 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.background
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.border
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -43,6 +48,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -92,6 +98,7 @@ private fun Route.saveKey(): String = when (this) {
     Route.About -> "about"
     Route.Logs -> "logs"
     Route.Backup -> "backup"
+    Route.Notice -> "notice"
     is Route.Edit -> "edit:" + pkg
 }
 
@@ -106,6 +113,9 @@ sealed interface Route {
 
     /** 备份与恢复页：导出 / 导入 / 立即备份 / 从备份恢复。 */
     data object Backup : Route
+
+    /** 通知设置页：样式 / 自动清除 / 超级岛 / 常驻通知。 */
+    data object Notice : Route
 }
 
 /** 路由层级，用于决定转场方向（进栈从右滑入，出栈从左滑入）。 */
@@ -122,6 +132,26 @@ fun AppRoot() {
     // 共用加号的计数：应用页直接跳 Route.Add，规则页靠这个值通知 DispatchScreen 进入新建态
     var ruleAddTick by remember { mutableStateOf(0) }
     var route by remember { mutableStateOf<Route>(Route.Root) }
+
+    // 底栏四页用 Pager 横向切换：手指拖动可切页，选中态跟手；点击底栏则滑过去。
+    // tab 仍是唯一"已落定"的真相（返回键、FAB、底栏隐藏都读它），Pager 只负责表现。
+    val tabPagerState = rememberPagerState(
+        initialPage = tab.ordinal,
+        pageCount = { Tab.entries.size },
+    )
+    // tab -> Pager：点底栏时滑到目标页
+    LaunchedEffect(tab) {
+        if (tabPagerState.currentPage != tab.ordinal) {
+            tabPagerState.animateScrollToPage(tab.ordinal)
+        }
+    }
+    // Pager -> tab：手拖稳定下来后同步选中态
+    LaunchedEffect(tabPagerState) {
+        snapshotFlow { tabPagerState.settledPage }.collect { page ->
+            val settled = Tab.entries[page]
+            if (settled != tab) tab = settled
+        }
+    }
 
     var installed by remember { mutableStateOf<List<InstalledApps.Item>>(emptyList()) }
     /** 未安装的应用仍留在配置里（enabled 可能是 true），统计和同步都必须把它排掉。 */
@@ -160,33 +190,14 @@ fun AppRoot() {
     // 返回时原样恢复。AnimatedContent 默认会直接销毁旧页面，rememberSaveable 也就没了。
     val routeStates = rememberSaveableStateHolder()
 
-    // 切换 Tab 时回到顶部（保留"进出二级页返回原位"的行为，但不让 Tab 之间共享滚动位置）
-    // 列表位置和顶栏折叠量要一起复位：只滚列表会出现「列表在顶、顶栏还折叠」的反向错位
+    // 切到首页时刷新统计数字。列表位置和顶栏折叠量这里不再复位：
+    // Pager 的四页常驻，强制滚回顶部会和列表实际位置打架，表现就是
+    // 「折叠状态下切走再切回，标题回闪一下、列表跳回顶部」。
     LaunchedEffect(tab) {
-        when (tab) {
-            Tab.Home -> {
-                homeBarState.heightOffset = 0f
-                homeBarState.contentOffset = 0f
-                homeListState.scrollToItem(0)
-                ruleCount = store.loadDispatch().size
-                rulesOn = store.loadRulesEnabled()
-                askOnClick = store.loadAskOnClick()
-            }
-            Tab.Apps -> {
-                appsBarState.heightOffset = 0f
-                appsBarState.contentOffset = 0f
-                appsListState.scrollToItem(0)
-            }
-            Tab.Rules -> {
-                rulesBarState.heightOffset = 0f
-                rulesBarState.contentOffset = 0f
-                rulesListState.scrollToItem(0)
-            }
-            Tab.Settings -> {
-                settingsBarState.heightOffset = 0f
-                settingsBarState.contentOffset = 0f
-                settingsListState.scrollToItem(0)
-            }
+        if (tab == Tab.Home) {
+            ruleCount = store.loadDispatch().size
+            rulesOn = store.loadRulesEnabled()
+            askOnClick = store.loadAskOnClick()
         }
     }
     val tap = rememberTapHaptics()
@@ -448,11 +459,17 @@ fun AppRoot() {
                 // 二级页直接调用，每次进入都是全新一页（见下面的 if 分支）。
                 val page: @Composable () -> Unit = {
                 when (current) {
-                    is Route.Root -> Crossfade(
-                        targetState = tab,
-                        animationSpec = tween(220, easing = LinearOutSlowInEasing),
-                        label = "tab",
-                    ) { currentTab ->
+                    is Route.Root -> HorizontalPager(
+                        state = tabPagerState,
+                        modifier = Modifier.fillMaxSize(),
+                        key = { Tab.entries[it].name },
+                        // 四页全部常驻：一旦被回收，重建首帧顶栏会先按「展开」画一帧再折回去，
+                        // 表现就是折叠状态下切走再切回，标题回闪一下。四页都很轻，常驻成本可接受。
+                        beyondViewportPageCount = Tab.entries.size - 1,
+                        // 规则页进入编辑态时要整屏，横拖容易误触，先禁掉
+                        userScrollEnabled = !(tab == Tab.Rules && dispatchEditing),
+                    ) { index ->
+                        val currentTab = Tab.entries[index]
                         routeStates.SaveableStateProvider("tab:" + currentTab.name) {
                         if (currentTab == Tab.Home) {
                             HomeScreen(
@@ -517,6 +534,7 @@ fun AppRoot() {
                                 onOpenAbout = { route = Route.About },
                                 onOpenLogs = { route = Route.Logs },
                                 onOpenBackup = { route = Route.Backup },
+                                onOpenNotice = { route = Route.Notice },
                             )
                         }
                         }
@@ -553,6 +571,8 @@ fun AppRoot() {
                     }
 
                     is Route.Logs -> ModuleLogScreen(onBack = { route = Route.Root })
+
+                    is Route.Notice -> NoticeScreen(onBack = { route = Route.Root })
 
                     is Route.About -> AboutScreen(onBack = { route = Route.Root })
 
@@ -608,56 +628,52 @@ fun AppRoot() {
                     contentAlignment = Alignment.Center,
                 ) {
                     BottomBar(
-                        current = tab,
+                        current = Tab.entries[tabPagerState.currentPage],
                         backdrop = barBackdrop,
                         onSelect = { next ->
-                            if (next != tab) {
-                                // 先把目标页的顶栏状态复位成展开再切：否则新页面首帧会
-                                // 沿用上一次留下的折叠量画一遍，看起来就是「闪一下再展开」。
-                                when (next) {
-                                    Tab.Home -> homeBarState
-                                    Tab.Apps -> appsBarState
-                                    Tab.Rules -> rulesBarState
-                                    Tab.Settings -> settingsBarState
-                                }.apply {
-                                    heightOffset = 0f
-                                    contentOffset = 0f
-                                }
+                            // Pager 下页面是连续组合的，顶栏折叠量和列表位置天然一致。
+                            // 这里不要再把目标页的 heightOffset 复位成 0：一复位就会先画一帧
+                            // 展开态，紧接着被列表位置拉回折叠，看着就是「标题回闪一下」。
+                            if (tabPagerState.currentPage != next.ordinal) {
+                                scope.launch { tabPagerState.animateScrollToPage(next.ordinal) }
+                            } else {
+                                tab = next
                             }
-                            tab = next
                         },
                     )
                 }
                 // 加号：应用页和规则页共用同一颗，统一浮在底栏上方。
-                // 提到这一层而不是各页各画一颗：Tab 切换走 Crossfade，两页会同时存在，
-                // 一进一出叠在右下角就会"闪一下"。
-                if (tab == Tab.Apps || tab == Tab.Rules) {
-                    // 列表滚动时淡到 40%，停手 1 秒再复原：既保留可点，又不挡行内开关
-                    val scrolling = when (tab) {
-                        Tab.Apps -> appsListState.isScrollInProgress
-                        else -> rulesListState.isScrollInProgress
-                    }
-                    val fabAlpha by animateFloatAsState(
-                        targetValue = if (scrolling) 0.4f else 1f,
-                        animationSpec = tween(220),
-                        label = "addFabAlpha",
+                // 判断用 Pager 的 currentPage，而不是翻页落定才更新的 tab——后者会让加号
+                // 等落定后才出现/消失，看着就是「延迟一截」。进出用淡入 + 缩放，避免突现。
+                val fabTab = Tab.entries[tabPagerState.currentPage]
+                // 列表滚动时淡到 40%，停手 1 秒再复原：既保留可点，又不挡行内开关
+                val scrolling = when (fabTab) {
+                    Tab.Apps -> appsListState.isScrollInProgress
+                    Tab.Rules -> rulesListState.isScrollInProgress
+                    else -> false
+                }
+                val fabAlpha by animateFloatAsState(
+                    targetValue = if (scrolling) 0.4f else 1f,
+                    animationSpec = tween(220),
+                    label = "addFabAlpha",
+                )
+                AnimatedVisibility(
+                    visible = fabTab == Tab.Apps || fabTab == Tab.Rules,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 20.dp)
+                        .padding(bottom = bottomBarReservedHeight() + 4.dp),
+                    enter = fadeIn(tween(140)) + scaleIn(animationSpec = tween(140), initialScale = 0.8f),
+                    exit = fadeOut(tween(110)) + scaleOut(animationSpec = tween(110), targetScale = 0.8f),
+                ) {
+                    AddAppFab(
+                        contentDescription = if (fabTab == Tab.Rules) "新增规则" else "添加应用",
+                        modifier = Modifier.alpha(fabAlpha),
+                        onClick = {
+                            tap()
+                            if (fabTab == Tab.Rules) ruleAddTick++ else route = Route.Add
+                        },
                     )
-                    // 定位交给外层 Box：FAB 自己只拿一个干净的 Modifier（内部会 .size()）
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 20.dp)
-                            .padding(bottom = bottomBarReservedHeight() + 4.dp),
-                    ) {
-                        AddAppFab(
-                            contentDescription = if (tab == Tab.Rules) "新增规则" else "添加应用",
-                            modifier = Modifier.alpha(fabAlpha),
-                            onClick = {
-                                tap()
-                                if (tab == Tab.Rules) ruleAddTick++ else route = Route.Add
-                            },
-                        )
-                    }
                 }
             }
 

@@ -555,21 +555,6 @@ fun DispatchScreen(
                     }
                 }
             }
-
-            item { SmallTitle("说明") }
-            item {
-                GroupCard {
-                    BasicComponent(
-                        title = "未命中的链接不受影响",
-                        summary = "只有匹配成功的链接会改投，其余保持原有行为",
-                    )
-                    GroupDivider()
-                    BasicComponent(
-                        title = "与拦截规则相互独立",
-                        summary = "「应用」页决定哪些跳转被拦截，此处决定拦截后的去向",
-                    )
-                }
-            }
         }
     }
         }

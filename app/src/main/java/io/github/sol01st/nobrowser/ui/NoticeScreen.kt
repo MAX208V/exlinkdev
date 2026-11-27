@@ -1,0 +1,256 @@
+package io.github.sol01st.nobrowser.ui
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import io.github.sol01st.nobrowser.data.NoticePrefs
+import io.github.sol01st.nobrowser.data.notice.IslandSupport
+import io.github.sol01st.nobrowser.data.notice.LiveNotice
+import io.github.sol01st.nobrowser.data.notice.NoticePresenter
+import io.github.sol01st.nobrowser.data.notice.NoticeStyle
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+
+private const val HYPERCEILER_PKG = "com.sevtinge.hyperceiler"
+
+/**
+ * 通知设置二级页：样式（无 / 标准 / 实时 / 超级岛）、自动清除、超级岛白名单说明、
+ * 外发光效果、常驻通知入口、发送测试通知。
+ *
+ * 这一组原来放在设置页一级列表里，条目太多会把设置页拉得很长，单独拆成二级页。
+ */
+@Composable
+fun NoticeScreen(onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
+    val scrollBehavior = MiuixScrollBehavior()
+
+    fun toast(msg: String) = HintState.show(msg)
+
+    var noticeStyle by remember { mutableStateOf(NoticePrefs.style(context)) }
+    var pendingStyle by remember { mutableStateOf(NoticeStyle.STANDARD) }
+    var islandGlow by remember { mutableStateOf(NoticePrefs.islandGlow(context)) }
+    // 三个通知样式共用一个自动清除时长
+    var autoClearSec by remember { mutableStateOf(NoticePrefs.autoClearSeconds(context)) }
+    val autoClearOptions = remember {
+        listOf(3 to "3 秒", 5 to "5 秒", 10 to "10 秒", 30 to "30 秒", 0 to "不自动清除")
+    }
+    // 设备能力：非小米、没声明超级岛、协议太低时，这一项直接不出现
+    val islandAvailable = remember { IslandSupport.isAvailable(context) }
+    val noticeOptions = remember(islandAvailable) {
+        buildList {
+            add(NoticeStyle.NONE to "无")
+            add(NoticeStyle.STANDARD to "标准通知")
+            // Android 16 才有 Live Updates，低版本上这一档和标准通知完全一样，索性不列
+            if (LiveNotice.supported()) add(NoticeStyle.LIVE to "实时通知")
+            if (islandAvailable) add(NoticeStyle.MI_ISLAND to "小米超级岛")
+        }
+    }
+    // 大卡片能不能显示，取决于系统界面里的焦点通知白名单有没有被放开。
+    // 我们自己的 hook 走不通（类在 MIUSystemUIPlugin.apk 的独立 ClassLoader 里），
+    // 只能靠 HyperCeiler 这类工具。这里仅检测装没装——它的开关值在私有 prefs 里读不到。
+    val hyperCeilerInstalled = remember {
+        runCatching {
+            context.packageManager.getApplicationInfo(HYPERCEILER_PKG, 0)
+        }.isSuccess
+    }
+
+    fun hasNoticePermission(): Boolean = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.POST_NOTIFICATIONS,
+    ) == PackageManager.PERMISSION_GRANTED
+
+    fun applyNoticeStyle(style: NoticeStyle) {
+        noticeStyle = style
+        NoticePrefs.setStyle(context, style)
+    }
+
+    // 用户选了非「无」才去要权限：一进页面就弹框太粗暴
+    val noticePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            applyNoticeStyle(pendingStyle)
+        } else {
+            // 被系统标成 USER_FIXED 时再调一次 requestPermission 也不会弹框，只能去设置页开。
+            // 判断依据：Activity 明确表示「不该再问了」。
+            val activity = context as? android.app.Activity
+            val canAskAgain = activity?.shouldShowRequestPermissionRationale(
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == true
+            if (canAskAgain) {
+                toast("未授予通知权限，保持「无」")
+            } else {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                    )
+                }
+                toast("去通知设置里打开 ExLink 的通知，再回来选一次")
+            }
+        }
+    }
+
+    NxbPageScaffold(
+        title = "通知",
+        largeTitle = "通知",
+        scrollBehavior = scrollBehavior,
+        navigationIcon = {
+            GlassIconButton(onClick = onBack) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+            }
+        },
+    ) { barHeight ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(scrollBehavior.nestedScrollConnection),
+            contentPadding = PaddingValues(
+                start = 0.dp,
+                end = 0.dp,
+                top = barHeight + 10.dp,
+                bottom = listBottomPadding(),
+            ),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            item { SmallTitle("通知") }
+            item {
+                GroupCard {
+                    GlassDropdownPreference(
+                        title = "通知样式",
+                        items = noticeOptions.map { it.second },
+                        selectedIndex = noticeOptions.indexOfFirst { it.first == noticeStyle }
+                            .coerceAtLeast(0),
+                        backdrop = LocalGlassBackdrop.current,
+                        onSelectedIndexChange = { index ->
+                            val picked = noticeOptions[index].first
+                            if (picked == NoticeStyle.NONE) {
+                                applyNoticeStyle(picked)
+                            } else if (hasNoticePermission()) {
+                                applyNoticeStyle(picked)
+                            } else {
+                                // 先记下来，授权回来再落盘：没权限却存成「标准通知」的话，
+                                // 之后的复制会静默失败，用户会以为功能坏了。
+                                pendingStyle = picked
+                                noticePermissionLauncher.launch(
+                                    Manifest.permission.POST_NOTIFICATIONS,
+                                )
+                            }
+                        },
+                    )
+                    if (noticeStyle != NoticeStyle.NONE) {
+                        GroupDivider()
+                        GlassDropdownPreference(
+                            title = "自动清除通知",
+                            items = autoClearOptions.map { it.second },
+                            selectedIndex = autoClearOptions.indexOfFirst { it.first == autoClearSec }
+                                .coerceAtLeast(0),
+                            backdrop = LocalGlassBackdrop.current,
+                            onSelectedIndexChange = { index ->
+                                val seconds = autoClearOptions[index].first
+                                autoClearSec = seconds
+                                NoticePrefs.setAutoClearSeconds(context, seconds)
+                            },
+                        )
+                    }
+                    if (noticeStyle == NoticeStyle.MI_ISLAND) {
+                        GroupDivider()
+                        BasicComponent(
+                            title = "需要移除焦点通知白名单",
+                            summary = "系统只放行自家应用。需在 HyperCeiler 开启「移除焦点通知白名单」后生效；" +
+                                (
+                                    if (hyperCeilerInstalled) {
+                                        "已检测到 HyperCeiler"
+                                    } else {
+                                        "未检测到 HyperCeiler，需先安装"
+                                    }
+                                    ),
+                        )
+                        GroupDivider()
+                        BasicComponent(
+                            title = "外发光效果",
+                            summary = if (islandGlow) "岛边缘带一圈光晕" else "默认不发光",
+                            endActions = {
+                                Switch(
+                                    checked = islandGlow,
+                                    onCheckedChange = { on ->
+                                        islandGlow = on
+                                        NoticePrefs.setIslandGlow(context, on)
+                                    },
+                                )
+                            },
+                        )
+                    }
+                    GroupDivider()
+                    BasicComponent(
+                        title = "常驻通知",
+                        summary = "复制气泡靠前台服务运行，系统要求必须留一条通知；点这里可以去关掉它，关掉后复制气泡照常工作",
+                        endActions = { NxbArrow() },
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        .putExtra(Settings.EXTRA_CHANNEL_ID, "bubble_overlay")
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }.onFailure { toast("打不开系统通知设置，请手动到应用通知里关") }
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "发送测试通知",
+                        summary = if (noticeStyle == NoticeStyle.NONE) {
+                            "先选一个通知样式"
+                        } else {
+                            "用一条示例链接验证通知能否显示"
+                        },
+                        onClick = {
+                            when {
+                                noticeStyle == NoticeStyle.NONE -> toast("先选一个通知样式")
+                                !hasNoticePermission() -> toast("还没有通知权限")
+                                else -> {
+                                    NoticePresenter.push(context, "", "https://example.com/test")
+                                    toast("已发送，下拉通知栏看看")
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+
+            item { Spacer(Modifier.height(8.dp)) }
+        }
+    }
+}
