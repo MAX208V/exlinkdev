@@ -65,6 +65,9 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.TabRow
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+/** 日志页每项最多显示多少条（新的在前）。 */
+private const val MAX_SHOWN = 50
+
 /**
  * 模块日志页：把 HookEngine 的判定日志（拦截 / 各种放行原因）列出来，只读，不改规则。
  *
@@ -113,12 +116,15 @@ fun ModuleLogScreen(onBack: () -> Unit) {
     val clickLogs = remember(entries) { entries.filter { !it.isDirect } }
     val directLogs = remember(entries) { entries.filter { it.isDirect } }
 
+    // 只显示最近 50 条：日志页是「刚才那条为什么没跳」的现场，不是归档；
+    // 上百条一路滑不到底反而找不到重点，要留档走「导出为 txt」。
     val shown = remember(clickLogs, directLogs, interceptedOnly, tab) {
-        if (tab == 0) {
+        val list = if (tab == 0) {
             if (interceptedOnly) clickLogs.filter { it.intercepted } else clickLogs
         } else {
             directLogs
         }
+        list.take(MAX_SHOWN)
     }
 
     fun copyAll() {
@@ -196,8 +202,8 @@ fun ModuleLogScreen(onBack: () -> Unit) {
         largeTitle = "模块日志",
         subtitle = when {
             !loaded -> ""
-            tab == 0 -> "共 ${clickLogs.size} 条 · 拦截 ${clickLogs.count { it.intercepted }} 条"
-            else -> "共 ${directLogs.size} 条 · 直达 ${directLogs.count { it.result == "ok" }} 条"
+            tab == 0 -> "最近 ${shown.size} 条 · 拦截 ${shown.count { it.intercepted }} 条"
+            else -> "最近 ${shown.size} 条 · 直达 ${shown.count { it.result == "ok" }} 条"
         },
         scrollBehavior = scrollBehavior,
         navigationIcon = {
@@ -318,7 +324,7 @@ fun ModuleLogScreen(onBack: () -> Unit) {
             }
 
             if (shown.isNotEmpty()) {
-                item { SmallTitle("记录（${shown.size}）· 长按单条可复制") }
+                item { SmallTitle("最近 ${shown.size} 条 · 长按单条可复制") }
                 items(shown) { entry ->
                     NxbCard(
                         modifier = Modifier
@@ -432,7 +438,8 @@ fun ModuleLogScreen(onBack: () -> Unit) {
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                         AppText(
-                            "记录实时写入，最多保留 800 条，超出从头丢弃；要留档请用右上角「导出为 txt」，长按单条可复制。",
+                            "列表只显示最近 $MAX_SHOWN 条（新的在前），够看「刚才那条为什么没跳」；" +
+                                "文件本身保留更多，要留档请用右上角「导出为 txt」，长按单条可复制。",
                             fontSize = 12.sp,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )

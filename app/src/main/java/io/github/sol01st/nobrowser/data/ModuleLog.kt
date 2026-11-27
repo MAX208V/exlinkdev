@@ -122,7 +122,7 @@ object ModuleLog {
      */
     fun fetch(
         context: android.content.Context,
-        limitLines: Int = 800,
+        limitLines: Int = 1200,
     ): Pair<Boolean, List<ModuleLogEntry>> {
         // 1) 优先读 hook 主动推回来的 hook.log：不需要 root，也不受日志缓冲刷屏影响
         val fromHook = runCatching {
