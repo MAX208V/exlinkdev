@@ -964,8 +964,7 @@ private fun DispatchEditScreen(
                             }.getOrDefault(rule.target)
                         }
                     }
-                    val inScope = remember(rule.target) { ScopeManager.readScope()?.contains(rule.target) }
-                    val self = selfCheck(sample, rule, targetLabel, inScope)
+                    val self = selfCheck(sample, rule, targetLabel)
                     AppText(
                         (if (self.ok) "✓ " else "✗ ") + self.title,
                         fontSize = 13.sp,
@@ -1454,7 +1453,7 @@ private fun matchCheck(match: String, mode: String): MatchCheck {
 /** 保存前自检：用一条真实链接走完整匹配，把「会不会命中、最后交给谁」当场说清楚。 */
 private data class SelfCheck(val ok: Boolean, val title: String, val detail: String)
 
-private fun selfCheck(sample: String, rule: DispatchRule, targetLabel: String, inScope: Boolean?): SelfCheck {
+private fun selfCheck(sample: String, rule: DispatchRule, targetLabel: String): SelfCheck {
     val text = sample.trim()
     if (text.isEmpty()) {
         return SelfCheck(false, "还没有示例链接", "复制一条准备测试的链接，粘到上面，这里会告诉你它会不会命中")
@@ -1477,14 +1476,9 @@ private fun selfCheck(sample: String, rule: DispatchRule, targetLabel: String, i
         )
     }
     val finalUrl = UrlUtil.expandDispatch(text, rule, sample).ifBlank { UrlUtil.findUri(text) ?: text }
-    val scopeNote = when {
-        inScope == null -> "（读不到作用域，无法确认是否已勾选）"
-        !inScope && rule.source != DispatchRule.FROM_COPY -> "；注意：${targetLabel}不在 LSPosed 作用域，点击链路不会生效"
-        else -> ""
-    }
     return SelfCheck(
         true,
         "命中 → 交给 $targetLabel",
-        "最终地址：$finalUrl$scopeNote",
+        "最终地址：$finalUrl",
     )
 }
