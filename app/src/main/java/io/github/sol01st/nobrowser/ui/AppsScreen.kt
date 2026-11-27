@@ -43,10 +43,11 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/** PullToRefresh 默认文案是英文，这里给出简体中文四态。 */
-private val RefreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新…", "刷新完成")
 
 private val WarnColor = Color(0xFFE5484D)
+
+/** PullToRefresh 默认文案是英文，这里给出简体中文四态。 */
+private val RefreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新…", "刷新完成")
 
 private const val ScreenTitle = "接管应用内点击"
 
@@ -113,7 +114,9 @@ fun AppsScreen(
                 isRefreshing = refreshing,
                 onRefresh = onRefresh,
                 modifier = Modifier.fillMaxSize(),
-                // 折叠由 PullToRefresh 统一驱动，不要再给 LazyColumn 挂 nestedScroll
+                // 折叠由 PullToRefresh 统一驱动，不要再给 LazyColumn 挂 nestedScroll。
+                // contentPadding.top 只影响刷新指示器：让它落在顶栏下沿，而不是被顶栏盖住。
+                contentPadding = PaddingValues(top = barHeight),
                 topAppBarScrollBehavior = scrollBehavior,
                 refreshTexts = RefreshTexts,
             ) {

@@ -71,4 +71,20 @@ object KeepAlive {
         Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
         Uri.parse("package:" + context.packageName),
     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    /**
+     * 悬浮窗是否已允许。
+     *
+     * 只能问 `Settings.canDrawOverlays`：这一项在 PackageManager 里查到的 granted 是 false，
+     * 但实际可能已经是 allow（它是 AppOp 型权限），看权限表会误判。
+     */
+    fun canDrawOverlays(context: Context): Boolean = runCatching {
+        Settings.canDrawOverlays(context)
+    }.getOrDefault(false)
+
+    /** 悬浮窗授权页（「显示在其他应用上层」）。 */
+    fun overlayPermissionIntent(context: Context): Intent = Intent(
+        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+        Uri.parse("package:" + context.packageName),
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 }

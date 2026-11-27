@@ -2,6 +2,7 @@ package io.github.sol01st.nobrowser.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.draw.alpha
+import io.github.sol01st.nobrowser.BuildConfig
 import androidx.compose.animation.core.animateFloatAsState
 import top.yukonga.miuix.kmp.basic.rememberTopAppBarState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.TargetApp
 import io.github.sol01st.nobrowser.data.InstalledApps
+import io.github.sol01st.nobrowser.data.FrameworkInfo
 import io.github.sol01st.nobrowser.data.ModuleState
 import io.github.sol01st.nobrowser.data.RuleStore
 import io.github.sol01st.nobrowser.data.ScopeManager
@@ -122,7 +124,11 @@ fun AppRoot() {
     var route by remember { mutableStateOf<Route>(Route.Root) }
 
     var installed by remember { mutableStateOf<List<InstalledApps.Item>>(emptyList()) }
+    /** 未安装的应用仍留在配置里（enabled 可能是 true），统计和同步都必须把它排掉。 */
+    val installedPkgSet = remember(installed) { installed.mapTo(HashSet()) { it.pkg } }
     var moduleEnabled by remember { mutableStateOf<Boolean?>(null) }
+    /** 卡片第三行：版本 + 框架名与版本，取不到框架时只留版本。 */
+    var frameworkLine by remember { mutableStateOf("v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")") }
     var installedLoaded by remember { mutableStateOf(false) }
     // 提到这一层：进出二级页后返回时保留滚动位置
     val homeListState = rememberLazyListState()
@@ -187,7 +193,9 @@ fun AppRoot() {
 
     LaunchedEffect(Unit) {
         installed = withContext(Dispatchers.IO) { InstalledApps.load(context) }
-        moduleEnabled = withContext(Dispatchers.IO) { ModuleState.isEnabled() }
+        val info = withContext(Dispatchers.IO) { ModuleState.query() }
+        moduleEnabled = if (!info.connected) null else info.runningTargets > 0
+        frameworkLine = frameworkLineOf(info)
         installedLoaded = true
         // 内置规则刚升级过：重发配置文件，注入侧（微信等）才会读到新的规则与白名单
         if (store.consumeMigration()) {
@@ -201,7 +209,9 @@ fun AppRoot() {
         val listener: (io.github.libxposed.service.XposedService?) -> Unit = { svc ->
             if (svc != null) {
                 scope.launch {
-                    moduleEnabled = withContext(Dispatchers.IO) { ModuleState.isEnabled() }
+                    val info = withContext(Dispatchers.IO) { ModuleState.query() }
+                    moduleEnabled = if (!info.connected) null else info.runningTargets > 0
+                    frameworkLine = frameworkLineOf(info)
                     val json = store.exportJson(apps)
                     withContext(Dispatchers.IO) { ScopeManager.publishConfig(context, json) }
                 }
@@ -239,8 +249,8 @@ fun AppRoot() {
         }
     }
 
-    // refreshing 只驱动下拉刷新动画；root 同步的状态单独用一个不驱动 UI 的标志，
-    // 这样未授权 root 时（su 会卡在授权上）也不会把首页顶在刷新态。
+    // refreshing 只驱动应用页的下拉刷新动画；root 同步的状态单独用一个不驱动 UI 的标志，
+    // 这样未授权 root 时（su 会卡在授权上）也不会把界面顶在刷新态。
     var refreshing by remember { mutableStateOf(false) }
     var syncingScope by remember { mutableStateOf(false) }
 
@@ -280,7 +290,9 @@ fun AppRoot() {
                         if (!silent) HintState.show("已同步 LSPosed 作用域（${remote.size} 个应用）")
                     }
                 }
-                moduleEnabled = withContext(Dispatchers.IO) { ModuleState.isEnabled() }
+                val info = withContext(Dispatchers.IO) { ModuleState.query() }
+                moduleEnabled = if (!info.connected) null else info.runningTargets > 0
+                frameworkLine = frameworkLineOf(info)
             } catch (e: Exception) {
                 android.util.Log.w("ExLinkNoBrowser", "syncFromScope failed", e)
             } finally {
@@ -303,8 +315,8 @@ fun AppRoot() {
     }
 
     /**
-     * 下拉刷新只做「重扫已安装应用」这一件快事，root 同步（可能很慢甚至卡在授权上）
-     * 丢到后台跑，不参与 PullToRefresh 的状态，避免无 root 时首页被卡住。
+     * 重扫已安装应用。刚装/卸载过应用时用（应用页下拉、「添加应用」页）。
+     * root 同步单独在后台跑，可能很慢甚至卡在授权上，不参与 UI 状态。
      */
     fun reloadApps() {
         scope.launch {
@@ -445,17 +457,17 @@ fun AppRoot() {
                         if (currentTab == Tab.Home) {
                             HomeScreen(
                                 moduleEnabled = moduleEnabled,
-                                enabledApps = apps.count { it.enabled },
+                                enabledApps = apps.count { it.enabled && it.packageName in installedPkgSet },
                                 rulesCount = ruleCount,
                                 rulesOn = rulesOn,
-                                askOnClick = askOnClick,
+                                frameworkLine = frameworkLine,
                                 listState = homeListState,
                                 barState = homeBarState,
                                 onRefresh = {
                                     scope.launch {
-                                        moduleEnabled = withContext(Dispatchers.IO) {
-                                            ModuleState.isEnabled()
-                                        }
+                                        val info = withContext(Dispatchers.IO) { ModuleState.query() }
+                                        moduleEnabled = if (!info.connected) null else info.runningTargets > 0
+                                        frameworkLine = frameworkLineOf(info)
                                         ruleCount = store.loadDispatch().size
                                         rulesOn = store.loadRulesEnabled()
                                         askOnClick = store.loadAskOnClick()
@@ -598,7 +610,22 @@ fun AppRoot() {
                     BottomBar(
                         current = tab,
                         backdrop = barBackdrop,
-                        onSelect = { tab = it },
+                        onSelect = { next ->
+                            if (next != tab) {
+                                // 先把目标页的顶栏状态复位成展开再切：否则新页面首帧会
+                                // 沿用上一次留下的折叠量画一遍，看起来就是「闪一下再展开」。
+                                when (next) {
+                                    Tab.Home -> homeBarState
+                                    Tab.Apps -> appsBarState
+                                    Tab.Rules -> rulesBarState
+                                    Tab.Settings -> settingsBarState
+                                }.apply {
+                                    heightOffset = 0f
+                                    contentOffset = 0f
+                                }
+                            }
+                            tab = next
+                        },
                     )
                 }
                 // 加号：应用页和规则页共用同一颗，统一浮在底栏上方。
@@ -743,4 +770,14 @@ private fun AddAppFab(
             tint = Color.White,
         )
     }
+}
+
+/** 卡片第三行：`v5.0.5 (37) · LSPosed 2.2.1`，框架信息取不到时只留版本。 */
+private fun frameworkLineOf(info: FrameworkInfo): String {
+    val self = "v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")"
+    val fw = listOfNotNull(
+        info.framework?.takeIf { it.isNotBlank() },
+        info.version?.takeIf { it.isNotBlank() },
+    ).joinToString(" ")
+    return if (fw.isEmpty()) self else self + " · " + fw
 }

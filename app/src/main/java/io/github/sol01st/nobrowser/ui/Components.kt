@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import io.github.sol01st.nobrowser.core.LinkRule
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.RadioButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults
@@ -153,6 +154,8 @@ fun NxbCard(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 18.dp,
     insideMargin: PaddingValues = PaddingValues(0.dp),
+    /** 传 Unspecified 时用主题默认卡片色；状态卡这类需要整块换色的地方传具体颜色。 */
+    containerColor: Color = Color.Unspecified,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
@@ -192,6 +195,14 @@ fun NxbCard(
             modifier = Modifier.fillMaxWidth(),
             cornerRadius = cornerRadius,
             insideMargin = insideMargin,
+            colors = if (containerColor == Color.Unspecified) {
+                CardDefaults.defaultColors()
+            } else {
+                CardDefaults.defaultColors(
+                    color = containerColor,
+                    contentColor = MiuixTheme.colorScheme.onSurfaceContainer,
+                )
+            },
             content = content,
         )
     }

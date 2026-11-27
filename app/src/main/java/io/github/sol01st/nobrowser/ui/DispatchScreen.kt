@@ -450,9 +450,9 @@ fun DispatchScreen(
                     BasicComponent(
                         title = "规则总开关",
                         summary = if (rulesEnabled) {
-                            "关闭后所有直达规则暂停生效，配置保留"
+                            "关闭后直达规则全部暂停"
                         } else {
-                            "已暂停，链接一律交给浏览器"
+                            "已暂停，链接交给浏览器"
                         },
                         endActions = {
                             Switch(

@@ -7,10 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import android.content.Context
-import android.content.ContextWrapper
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,7 +21,6 @@ import io.github.sol01st.nobrowser.BuildConfig
 import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.TargetApp
 import io.github.sol01st.nobrowser.data.BubbleOverlayService
-import io.github.sol01st.nobrowser.data.KeepAlive
 import io.github.sol01st.nobrowser.data.LauncherIconManager
 import io.github.sol01st.nobrowser.data.RootShell
 import io.github.sol01st.nobrowser.data.RuleStore
@@ -41,16 +37,6 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-
-/** 沿 ContextWrapper 逐层解包到 Activity，普通 `as? Activity` 在主题包装下会拿不到。 */
-private fun Context.findActivity(): androidx.activity.ComponentActivity? {
-    var ctx: Context = this
-    while (ctx is ContextWrapper) {
-        if (ctx is androidx.activity.ComponentActivity) return ctx
-        ctx = ctx.baseContext
-    }
-    return null
-}
 
 private fun themeTitle(mode: ThemeMode): String = when (mode) {
     ThemeMode.SYSTEM -> "跟随系统"
@@ -108,39 +94,6 @@ fun SettingsScreen(
         }
     }
 
-    // 保活两项都是「系统状态」而不是本地开关：点开关只是跳系统页，回到前台再读真实值。
-    // 两个坑：
-    //  1. HyperOS 写 doze 白名单是异步的，刚 resume 读到的往往还是旧值 → 600ms 后再读一次；
-    //  2. 从系统页返回有时只走 ON_START（分屏 / 多窗口），所以两个事件都刷。
-    var ignoringBattery by remember {
-        mutableStateOf(KeepAlive.ignoringBatteryOptimizations(context))
-    }
-    var autoStart by remember { mutableStateOf(KeepAlive.autoStartEnabled(context)) }
-
-    // LocalContext 可能被主题包了一层 ContextWrapper，逐层解包再注册生命周期监听
-    val hostActivity = remember(context) { context.findActivity() }
-    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
-    DisposableEffect(hostActivity) {
-        val refresh = Runnable {
-            ignoringBattery = KeepAlive.ignoringBatteryOptimizations(context)
-            autoStart = KeepAlive.autoStartEnabled(context)
-        }
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME ||
-                event == androidx.lifecycle.Lifecycle.Event.ON_START
-            ) {
-                refresh.run()
-                mainHandler.removeCallbacksAndMessages(null)
-                mainHandler.postDelayed(refresh, 600)
-            }
-        }
-        hostActivity?.lifecycle?.addObserver(observer)
-        onDispose {
-            hostActivity?.lifecycle?.removeObserver(observer)
-            mainHandler.removeCallbacksAndMessages(null)
-        }
-    }
-
     // 和首页一致：官方 TopAppBar + MiuixScrollBehavior，大标题上滑折叠成中间小标题
     // state 由 AppRoot 持有，进出二级页返回时折叠比例跟着列表位置一起恢复
     val scrollBehavior = MiuixScrollBehavior(state = barState)
@@ -186,38 +139,6 @@ fun SettingsScreen(
             item { SmallTitle("应用") }
             item {
                 GroupCard {
-                    BasicComponent(
-                        title = "忽略电池优化",
-                        summary = if (ignoringBattery) {
-                            "系统在省电策略里对本应用没有限制"
-                        } else {
-                            "点开关去系统设置里选「无限制」"
-                        },
-                        endActions = {
-                            Switch(
-                                checked = ignoringBattery,
-                                onCheckedChange = {
-                                    context.startActivity(
-                                        KeepAlive.batteryOptimizationIntent(context),
-                                    )
-                                },
-                            )
-                        },
-                    )
-                    GroupDivider()
-                    BasicComponent(
-                        title = "允许自启动",
-                        summary = "后台清理后，各应用胶囊拖动位置会不一致；如需统一，请授予自启动权限",
-                        endActions = {
-                            Switch(
-                                checked = autoStart,
-                                onCheckedChange = {
-                                    context.startActivity(KeepAlive.appDetailsIntent(context))
-                                },
-                            )
-                        },
-                    )
-                    GroupDivider()
                     BasicComponent(
                         title = "隐藏后台卡片",
                         summary = if (hideRecents) {
