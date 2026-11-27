@@ -1,6 +1,7 @@
 package io.github.sol01st.nobrowser.ui
 
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.TopAppBarState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,6 +58,7 @@ fun AppsScreen(
     askOnClick: Boolean,
     installedLoaded: Boolean,
     listState: LazyListState,
+    barState: TopAppBarState,
     refreshing: Boolean,
     onRefresh: () -> Unit,
     onToggle: (String, Boolean) -> Unit,
@@ -78,9 +80,9 @@ fun AppsScreen(
     // 长按菜单锚点：弹层从这一行长出来，用窗口坐标
     var menuBounds by remember { mutableStateOf(Rect.Zero) }
     // 官方折叠：MiuixScrollBehavior 驱动「大标题 → 上滑折叠成小标题」。
-    // 折叠状态不跨二级页保留（页面重建会重置）；AppRoot 在返回时把列表滚回顶部，
-    // 保证「顶栏展开 + 列表在顶」这一对状态始终一致，不会出现标题压内容。
-    val scrollBehavior = MiuixScrollBehavior()
+    // 折叠状态由 AppRoot 持有的 TopAppBarState 承载，和列表位置活得一样长：
+    // 进出二级页返回时两者一起恢复，不会再出现「列表已滚到中间、大标题还展开」的标题压内容。
+    val scrollBehavior = MiuixScrollBehavior(state = barState)
     NxbPageScaffold(
         title = ScreenTitle,
         largeTitle = ScreenTitle,

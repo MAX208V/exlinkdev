@@ -3,6 +3,7 @@ package io.github.sol01st.nobrowser.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.draw.alpha
 import androidx.compose.animation.core.animateFloatAsState
+import top.yukonga.miuix.kmp.basic.rememberTopAppBarState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.GridView
 import top.yukonga.miuix.kmp.icon.extended.Home
@@ -128,6 +129,12 @@ fun AppRoot() {
     val appsListState = rememberLazyListState()
     val rulesListState = rememberLazyListState()
     val settingsListState = rememberLazyListState()
+    // 顶栏折叠状态提到这一层，和上面的列表位置同生共死：
+    // 否则进出二级页返回时列表位置恢复了、折叠量却被重置成展开，大标题会压在列表上。
+    val homeBarState = rememberTopAppBarState()
+    val appsBarState = rememberTopAppBarState()
+    val rulesBarState = rememberTopAppBarState()
+    val settingsBarState = rememberTopAppBarState()
 
     // 首页概览用：规则条数、各开关的当前值
     var ruleCount by remember { mutableStateOf(0) }
@@ -148,17 +155,32 @@ fun AppRoot() {
     val routeStates = rememberSaveableStateHolder()
 
     // 切换 Tab 时回到顶部（保留"进出二级页返回原位"的行为，但不让 Tab 之间共享滚动位置）
+    // 列表位置和顶栏折叠量要一起复位：只滚列表会出现「列表在顶、顶栏还折叠」的反向错位
     LaunchedEffect(tab) {
         when (tab) {
             Tab.Home -> {
+                homeBarState.heightOffset = 0f
+                homeBarState.contentOffset = 0f
                 homeListState.scrollToItem(0)
                 ruleCount = store.loadDispatch().size
                 rulesOn = store.loadRulesEnabled()
                 askOnClick = store.loadAskOnClick()
             }
-            Tab.Apps -> appsListState.scrollToItem(0)
-            Tab.Rules -> rulesListState.scrollToItem(0)
-            Tab.Settings -> settingsListState.scrollToItem(0)
+            Tab.Apps -> {
+                appsBarState.heightOffset = 0f
+                appsBarState.contentOffset = 0f
+                appsListState.scrollToItem(0)
+            }
+            Tab.Rules -> {
+                rulesBarState.heightOffset = 0f
+                rulesBarState.contentOffset = 0f
+                rulesListState.scrollToItem(0)
+            }
+            Tab.Settings -> {
+                settingsBarState.heightOffset = 0f
+                settingsBarState.contentOffset = 0f
+                settingsListState.scrollToItem(0)
+            }
         }
     }
     val tap = rememberTapHaptics()
@@ -428,6 +450,7 @@ fun AppRoot() {
                                 rulesOn = rulesOn,
                                 askOnClick = askOnClick,
                                 listState = homeListState,
+                                barState = homeBarState,
                                 onRefresh = {
                                     scope.launch {
                                         moduleEnabled = withContext(Dispatchers.IO) {
@@ -447,6 +470,7 @@ fun AppRoot() {
                                 askOnClick = askOnClick,
                                 installedLoaded = installedLoaded,
                                 listState = appsListState,
+                                barState = appsBarState,
                                 refreshing = refreshing,
                                 onRefresh = { reloadApps() },
                                 onToggle = { pkg, enabled ->
@@ -468,6 +492,7 @@ fun AppRoot() {
                             DispatchScreen(
                                 store = store,
                                 listState = rulesListState,
+                                barState = rulesBarState,
                                 onEditingChange = { dispatchEditing = it },
                                 addRequest = ruleAddTick,
                                 installed = installed,
@@ -476,6 +501,7 @@ fun AppRoot() {
                             SettingsScreen(
                                 store = store,
                                 listState = settingsListState,
+                                barState = settingsBarState,
                                 onOpenAbout = { route = Route.About },
                                 onOpenLogs = { route = Route.Logs },
                                 onOpenBackup = { route = Route.Backup },

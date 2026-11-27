@@ -85,6 +85,7 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.TopAppBarState
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.TextField
@@ -167,6 +168,7 @@ private fun probeEntries(context: Context, pkg: String): List<Pair<String, Strin
 fun DispatchScreen(
     store: RuleStore,
     listState: LazyListState,
+    barState: TopAppBarState,
     /** 编辑态需要收起底栏，避免遮挡表单。 */
     onEditingChange: (Boolean) -> Unit = {},
     /** 由 AppRoot 的共用加号递增：值变化时进入「新建规则」。 */
@@ -409,7 +411,7 @@ fun DispatchScreen(
         )
     }
 
-    val scrollBehavior = MiuixScrollBehavior()
+    val scrollBehavior = MiuixScrollBehavior(state = barState)
 
     NxbPageScaffold(
         title = "点击和复制应用直达",

@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.TopAppBarState
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -52,9 +53,10 @@ fun HomeScreen(
     rulesOn: Boolean,
     askOnClick: Boolean,
     listState: LazyListState,
+    barState: TopAppBarState,
     onRefresh: () -> Unit,
 ) {
-    val scrollBehavior = MiuixScrollBehavior()
+    val scrollBehavior = MiuixScrollBehavior(state = barState)
     NxbPageScaffold(
         title = "首页",
         largeTitle = "不用内置浏览器打开",

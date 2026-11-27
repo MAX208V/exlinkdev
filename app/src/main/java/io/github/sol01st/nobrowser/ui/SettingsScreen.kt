@@ -36,6 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.TopAppBarState
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
@@ -61,6 +62,7 @@ private fun themeTitle(mode: ThemeMode): String = when (mode) {
 fun SettingsScreen(
     store: RuleStore,
     listState: LazyListState,
+    barState: TopAppBarState,
     onOpenAbout: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenBackup: () -> Unit,
@@ -140,7 +142,8 @@ fun SettingsScreen(
     }
 
     // 和首页一致：官方 TopAppBar + MiuixScrollBehavior，大标题上滑折叠成中间小标题
-    val scrollBehavior = MiuixScrollBehavior()
+    // state 由 AppRoot 持有，进出二级页返回时折叠比例跟着列表位置一起恢复
+    val scrollBehavior = MiuixScrollBehavior(state = barState)
 
     NxbPageScaffold(
         title = "设置",
