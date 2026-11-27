@@ -44,6 +44,7 @@ object StandardNotice {
         title: String,
         text: String,
         contentIntent: PendingIntent?,
+        extras: android.os.Bundle? = null,
     ): Notification = NotificationCompat.Builder(ctx, CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_notice_link)
         .setContentTitle(title)
@@ -55,5 +56,6 @@ object StandardNotice {
         .setSilent(true)
         .setPriority(NotificationCompat.PRIORITY_DEFAULT)
         .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .apply { if (extras != null) addExtras(extras) }
         .build()
 }

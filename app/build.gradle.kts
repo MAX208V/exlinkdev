@@ -114,6 +114,12 @@ dependencies {
     // 真毛玻璃：提示条采样自己下层的内容再模糊（Android 12+ 走 RenderEffect，低版本自动回退成半透明底）
     implementation("dev.chrisbanes.haze:haze:1.6.10")
 
+    // 小米焦点通知（超级岛）参数构造。纯 Bundle extras，不需要任何签名权限
+    implementation("com.xzakota.hyper.notification:focus-api:1.4")
+    // Shizuku：绕超级岛系统签名验证限制时，要把 XMSF 的网络关一小会儿
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+
     compileOnly("io.github.libxposed:api:102.0.0")
 
     // LSPosed 的 service 通道：作用域读写 + 远程配置下发，全程不需要 root。

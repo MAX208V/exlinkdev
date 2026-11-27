@@ -26,3 +26,11 @@
 -keepclassmembers class * {
     @androidx.compose.runtime.Composable <methods>;
 }
+
+# Shizuku：binder 靠静态字段 + provider 回调维护，R8 看不到写入点就会把整条链折叠成 false
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
+
+# focus-api：参数用 kotlinx.serialization 生成 $$serializer，裁剪会丢字段
+-keep class com.xzakota.hyper.notification.** { *; }
+-dontwarn com.xzakota.hyper.notification.**

@@ -35,6 +35,7 @@ import io.github.sol01st.nobrowser.data.NoticePrefs
 import io.github.sol01st.nobrowser.data.UiPrefs
 import io.github.sol01st.nobrowser.data.notice.NoticePresenter
 import io.github.sol01st.nobrowser.data.notice.NoticeStyle
+import io.github.sol01st.nobrowser.data.notice.ShizukuBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,13 +50,15 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 /**
  * 通知样式的下拉选项。
  *
- * 现在只放「无」和「标准通知」：实时活动要 API 36、小米超级岛要走 Shizuku 绕过，
- * 两档都还没接上，先不出现在列表里，免得选了没反应。
+ * 实时活动要 API 36，先不放出来；标准通知和小米超级岛已经可用。
  */
 private val noticeOptions: List<Pair<NoticeStyle, String>> = listOf(
     NoticeStyle.NONE to "无",
     NoticeStyle.STANDARD to "标准通知",
+    NoticeStyle.MI_ISLAND to "小米超级岛",
 )
+
+private val blockOptions: List<Int> = listOf(100, 150, 200)
 
 private fun themeTitle(mode: ThemeMode): String = when (mode) {
     ThemeMode.SYSTEM -> "跟随系统"
@@ -84,6 +87,11 @@ fun SettingsScreen(
     // ===== 通知 =====
     var noticeStyle by remember { mutableStateOf(NoticePrefs.style(context)) }
     var pendingStyle by remember { mutableStateOf(NoticeStyle.STANDARD) }
+    var islandBypass by remember { mutableStateOf(NoticePrefs.islandBypass(context)) }
+    var islandGlow by remember { mutableStateOf(NoticePrefs.islandGlow(context)) }
+    var blockMs by remember { mutableStateOf(NoticePrefs.islandBlockMs(context)) }
+    var shizukuAlive by remember { mutableStateOf(ShizukuBridge.pingBinder()) }
+    var shizukuReady by remember { mutableStateOf(ShizukuBridge.ready()) }
 
     fun hasNoticePermission(): Boolean = ContextCompat.checkSelfPermission(
         context,
@@ -289,6 +297,73 @@ fun SettingsScreen(
                             }
                         },
                     )
+                    if (noticeStyle == NoticeStyle.MI_ISLAND) {
+                        GroupDivider()
+                        BasicComponent(
+                            title = "绕过超级岛限制",
+                            summary = if (islandBypass) {
+                                "发通知前把小米推送服务断网 ${blockMs}ms，绕过白名单校验"
+                            } else {
+                                "关闭时大卡片可能不显示：小米只放行白名单里的应用"
+                            },
+                            endActions = {
+                                Switch(
+                                    checked = islandBypass,
+                                    onCheckedChange = { on ->
+                                        islandBypass = on
+                                        NoticePrefs.setIslandBypass(context, on)
+                                        shizukuAlive = ShizukuBridge.pingBinder()
+                                        shizukuReady = ShizukuBridge.ready()
+                                    },
+                                )
+                            },
+                        )
+                        GroupDivider()
+                        GlassDropdownPreference(
+                            title = "断网窗口",
+                            items = blockOptions.map { "${it}ms" },
+                            selectedIndex = blockOptions.indexOf(blockMs).coerceAtLeast(0),
+                            backdrop = LocalGlassBackdrop.current,
+                            onSelectedIndexChange = { index ->
+                                blockMs = blockOptions[index]
+                                NoticePrefs.setIslandBlockMs(context, blockMs)
+                            },
+                        )
+                        GroupDivider()
+                        BasicComponent(
+                            title = "外发光",
+                            summary = if (islandGlow) "岛边缘带一圈光晕" else "默认不发光",
+                            endActions = {
+                                Switch(
+                                    checked = islandGlow,
+                                    onCheckedChange = { on ->
+                                        islandGlow = on
+                                        NoticePrefs.setIslandGlow(context, on)
+                                    },
+                                )
+                            },
+                        )
+                        GroupDivider()
+                        BasicComponent(
+                            title = "Shizuku",
+                            summary = when {
+                                !shizukuAlive -> "未安装或未运行 · 大卡片需要它才能绕过校验"
+                                shizukuReady -> "已授权 · 发通知前会短暂断开小米推送的网络"
+                                else -> "未授权 · 点此申请"
+                            },
+                            endActions = { NxbArrow() },
+                            onClick = {
+                                when {
+                                    !shizukuAlive -> toast("未检测到 Shizuku，请先安装并启动")
+                                    shizukuReady -> toast("Shizuku 已授权")
+                                    else -> {
+                                        ShizukuBridge.requestPermission()
+                                        toast("请在 Shizuku 弹窗里允许，再退出重进设置页刷新")
+                                    }
+                                }
+                            },
+                        )
+                    }
                     GroupDivider()
                     BasicComponent(
                         title = "发送测试通知",
