@@ -329,7 +329,14 @@ internal object HookEngine {
             // data 里只有页面地址，真实链接在 Intent 的其它字段里，反过去挖一次
             val sniffed = pickRealUrl(intent, bundle, rawUrl)
             i("relay-bare pkg=$pkg url=$rawUrl sniffed=${sniffed ?: "-"} httpKeys=${httpKeysOf(intent, bundle)}")
-            if (sniffed != null) openUrl = sniffed
+            if (sniffed == null) {
+                // 挖不到真实链接，说明这个中转页本身就是站内页面（QQ 的「邮件详情」
+                // 就是 wx.mail.qq.com/list/readtemplate，真实内容在自家 WebView 里取）。
+                // 这种情况下拦下来只会把用户丢到浏览器看一个中转页，不如原样放行。
+                i("skip(relay-bare) pkg=$pkg url=$rawUrl")
+                return PROCEED
+            }
+            openUrl = sniffed
         }
         i("intercept pkg=$pkg caller=$caller target=$target url=$openUrl")
 
@@ -558,21 +565,32 @@ internal object HookEngine {
      * 空壳中转页兜底：递归挖 Intent / Bundle（含嵌套 Bundle）里的所有链接，
      * 排除中转域名本身和当前 data，优先取名字像链接的字段（url / target / link…）。
      * QQ 邮箱就把真实地址放在 arg_safe_check_params 这个嵌套 Bundle 的 url 里。
+     *
+     * 两个坑都是实操踩出来的：
+     * - QQ 的 ARK 卡片（邮件提醒、公众号、支付卡）会往 extras 塞 `h5_ark_check_config`
+     *   这类 JSON，里面是 `cdn.ark.qq.com/devtools/...` 的脚本地址。取出来就会把用户
+     *   点的那封邮件换成一个 js 文件，表现成「点了没反应」；
+     * - 所以：键名带 config 的整段不看，值本身是 JSON 的跳过，静态资源后缀也跳过。
+     * 挖不到就返回 null，让调用方保持原地址（原地址至少是用户点的那条）。
      */
     private fun pickRealUrl(intent: Intent, bundle: Bundle?, relayUrl: String): String? {
         val candidates = ArrayList<Pair<String, String>>() // key -> url
         fun walk(prefix: String, b: Bundle?, depth: Int) {
             if (b == null || depth > 3) return
             for (k in b.keySet()) {
+                if (k.contains("config", true)) continue
                 val v = runCatching { b.get(k) }.getOrNull() ?: continue
                 if (v is Bundle) {
                     walk("$prefix$k.", v, depth + 1)
                     continue
                 }
                 val text = runCatching { v.toString() }.getOrNull() ?: continue
+                val head = text.trimStart()
+                if (head.startsWith("{") || head.startsWith("[")) continue
                 val url = UrlUtil.findUrl(text) ?: continue
                 if (url == relayUrl) continue
                 if (UrlUtil.isRelayHost(url)) continue
+                if (isStaticAsset(url)) continue
                 candidates.add("$prefix$k" to url)
             }
         }
@@ -583,6 +601,15 @@ internal object HookEngine {
             key.substringAfterLast('.').lowercase() in URL_KEYS
         }
         return (preferred ?: candidates.first()).second
+    }
+
+    /** 配置里夹带的脚本/图片地址：拦到这些等于没拦，还不如保持原链接。 */
+    private fun isStaticAsset(url: String): Boolean {
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        return path.endsWith(".js") || path.endsWith(".css") || path.endsWith(".map") ||
+            path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg") ||
+            path.endsWith(".webp") || path.endsWith(".gif") || path.endsWith(".svg") ||
+            path.endsWith(".json")
     }
 
     /** 诊断用：列出 Intent/Bundle 里含 http 的字段名和值的前 80 个字符。 */
