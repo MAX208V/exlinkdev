@@ -229,9 +229,12 @@ data class DispatchRule(
             target = o.optString("target"),
             action = o.optString("action").takeIf { it.isNotBlank() } ?: OPEN_VIEW,
             activity = o.optString("activity"),
-            scheme = o.optString("scheme"),
-            template = o.optString("template"),
-            extract = o.optString("extract"),
+            scheme = o.optString("scheme").trim(),
+            template = o.optString("template").trim(),
+            // 正则、模板这类手输字段一律去首尾空白：粘贴时多带一个空格或换行，
+            // 正则就再也匹配不上，模板里的 {1} 会静默变成空串，最后表现成
+            // 「规则明明写了、却按原链接打开」这种最难查的故障。
+            extract = o.optString("extract").trim(),
             resolve302 = o.optBoolean("resolve302", false),
             redistribute = o.optBoolean("redistribute", false),
             copyAfter = o.optBoolean("copyAfter", false),

@@ -26,6 +26,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.sol01st.nobrowser.R
+import io.github.sol01st.nobrowser.core.BrowserResolver
 import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.DispatchRule
 import io.github.sol01st.nobrowser.core.UrlUtil
@@ -243,34 +244,11 @@ class BubbleOverlayService : Service() {
     /**
      * 找「默认浏览器」的包名。
      *
-     * 不能直接拿 `resolveActivity` 的结果：链接如果有多个候选、又没设唯一默认，
-     * 系统会返回它自己的意图选择器（包名 android / IntentResolver），
-     * 气泡就会显示成「打开 IntentResolver」加一个系统默认图标。
-     * 所以先用一个没有任何应用声明过的链接探一次，拿到真正的浏览器。
+     * 具体探法统一放在 [BrowserResolver]，气泡、通知、hook 共用一份，
+     * 免得同一份链接在气泡上显示 Via、在超级岛上显示「浏览器」。
      */
-    private fun resolveBrowserPkg(url: String): String {
-        val pm = packageManager
-        fun probe(link: String): String? = runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link)).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
-            }
-            val info = pm.resolveActivity(intent, 0) ?: return@runCatching null
-            val pkgName = info.activityInfo?.packageName ?: return@runCatching null
-            val cls = info.activityInfo?.name.orEmpty()
-            if (pkgName == "android" ||
-                pkgName.contains("intentresolver", true) ||
-                cls.contains("Resolver", true)
-            ) {
-                null
-            } else {
-                pkgName
-            }
-        }.getOrNull()
-
-        // 传进来可能是整段文本（口令/地址），先抽出真正的链接再试探
-        val link = UrlUtil.findUri(url) ?: url
-        return probe(link) ?: probe("https://www.example.com") ?: ""
-    }
+    private fun resolveBrowserPkg(url: String): String =
+        BrowserResolver.resolve(this, url) ?: ""
 
     /**
      * 反射 InputMethodManager#getInputMethodWindowVisibleHeight()。
@@ -592,28 +570,32 @@ class BubbleOverlayService : Service() {
         via: String? = null,
     ) {
         if (!UiPrefs.logging(this)) return
-        val line = buildString {
-            append("pkg=").append(targetPkg?.ifBlank { null } ?: "-")
-            append(" rule=").append(rule?.name?.ifBlank { null } ?: "-")
-            append(" action=").append(action)
-            append(" url=").append(url)
-            append(" result=").append(result)
-            via?.let { append(" via=").append(it) }
-        }
+        val line = directHead(targetPkg, rule, action, url) +
+            " result=" + result +
+            (via?.let { " via=$it" } ?: "")
         appendLog("direct", line)
     }
 
-    private fun appendLog(tag: String, line: String) {
-        runCatching {
-            val f = java.io.File(filesDir, "hook.log")
-            if (f.length() > 512 * 1024) {
-                val kept = f.readLines().takeLast(400)
-                f.writeText(kept.joinToString("\n") + "\n")
-            }
-            val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
-            f.appendText("$ts $tag $line\n")
-        }
+    /**
+     * 记录行的前半段（不含 result / via）。
+     *
+     * 走跳板启动时，这半段由这里拼好交给 [ForwardActivity]：跳板在真正
+     * startActivity 之后再补上真实结果。否则外层只能写个「已发起」，
+     * 日志里看着是 ok，实际什么都没打开。
+     */
+    private fun directHead(
+        targetPkg: String?,
+        rule: DispatchRule?,
+        action: String,
+        url: String,
+    ): String = buildString {
+        append("pkg=").append(targetPkg?.ifBlank { null } ?: "-")
+        append(" rule=").append(rule?.name?.ifBlank { null } ?: "-")
+        append(" action=").append(action)
+        append(" url=").append(url)
     }
+
+    private fun appendLog(tag: String, line: String) = HookLogFile.append(this, tag, line)
 
     private fun open(pkg: String, text: String) {
         // 不要在这里就 removeBubble：气泡是 ExLink 唯一「屏幕上还看得见」的东西，
@@ -752,8 +734,16 @@ class BubbleOverlayService : Service() {
         // 实测：HyperOS 对「后台服务直接启动目标」一律吞掉（send 不报错、Activity 不出现），
         // 但允许自己先把一个 Activity 拉到前台，再由它启动目标——此时调用方有可见窗口，
         // wakepath 直接放行。所以跳板不是兜底，而是没有 root 时的唯一可行路径。
-        if (pendingStart(ForwardActivity.wrap(this, intent))) {
-            record("ok", "forward")
+        val jump = ForwardActivity.wrap(
+            this,
+            intent,
+            openUrl,
+            directHead(rule?.target, rule, actionName, openUrl),
+        )
+        if (pendingStart(jump)) {
+            // 这里只记「已发起」：真实结果由跳板在 startActivity 之后补一行。
+            // 以前这里直接写 result=ok，启动失败时日志会骗人。
+            record("queued", "forward")
             dbg("launch via forward")
             return
         }

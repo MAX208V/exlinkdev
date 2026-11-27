@@ -61,6 +61,7 @@ data class ModuleLogEntry(
             "scan" -> "放行 · 扫码识别"
             "direct" -> when (result) {
                 "ok" -> "已直达"
+                "queued" -> "已发起"
                 "fallback" -> "回退浏览器"
                 "failed" -> "启动失败"
                 else -> "直达"

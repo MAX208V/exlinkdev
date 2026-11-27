@@ -7,7 +7,6 @@ import top.yukonga.miuix.kmp.basic.SearchBar
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.shadow
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -307,7 +306,14 @@ fun DispatchScreen(
                 },
                 onSave = { raw ->
                     val list = rules.toMutableList()
-                    val saved = raw.copy(name = uniqueName(raw, rules, index, names))
+                    // 手输的正则 / 模板一律去掉首尾空白：多带一个空格，正则会静默匹配不上，
+                    // 模板里的 {1} 会变成空串，最后表现成「规则写了却不生效」。
+                    val saved = raw.copy(
+                        name = uniqueName(raw, rules, index, names),
+                        scheme = raw.scheme.trim(),
+                        template = raw.template.trim(),
+                        extract = raw.extract.trim(),
+                    )
                     // 新规则插到最前面：规则一多，最后加的那条要往下翻才能看到
                     if (index in list.indices) list[index] = saved else list.add(0, saved)
                     commit(list)
@@ -597,15 +603,10 @@ private fun DispatchEditScreen(
     var entryOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    // 自检用的示例链接：默认拿剪贴板里能认出来的那条，用户也可以自己改
-    var sample by remember {
-        mutableStateOf(
-            runCatching {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                UrlUtil.findUri(cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()).orEmpty()
-            }.getOrDefault(""),
-        )
-    }
+    // 自检用的示例链接：留空由用户自己粘。
+    // 以前默认拿剪贴板里那条，结果打开任何一个规则的编辑页都会「自动输入链接」，
+    // 看着像规则被改写了，而且换一条规则还是同一条，很容易误判。
+    var sample by remember { mutableStateOf("") }
     // 目标应用一换就重新探测，结果很少，直接同步查
     val entries = remember(rule.target) { probeEntries(context, rule.target) }
     var rewriteOpen by remember {

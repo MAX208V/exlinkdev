@@ -5,12 +5,11 @@ import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import io.github.sol01st.nobrowser.core.BrowserResolver
 import io.github.sol01st.nobrowser.core.DispatchRule
 import io.github.sol01st.nobrowser.core.OpenIntent
 import io.github.sol01st.nobrowser.core.UrlUtil
@@ -61,8 +60,8 @@ object NoticePresenter {
         val targetPkg = rule?.target?.takeIf { it.isNotBlank() }
         // 没命中规则时按系统默认浏览器来展示：右下角气泡认的就是它，
         // 不能拿 ExLink 自己的名字顶上，否则会弹出「不用内置浏览器打开 + 一长串链接」
-        val displayPkg = targetPkg ?: browserFor(ctx, url)
-        val appName = displayPkg?.let { labelOf(ctx, it) } ?: "浏览器"
+        val displayPkg = targetPkg ?: BrowserResolver.resolve(ctx, url)
+        val appName = BrowserResolver.label(ctx, displayPkg) ?: "浏览器"
         val title = if (targetPkg != null) "确定打开 $appName" else "用 $appName 打开"
         // 正文不再放链接：那条 URL 对用户没有信息量，还容易被当成可点的东西
         val body = "前往${appName}查看内容"
@@ -114,7 +113,7 @@ object NoticePresenter {
                     ctx,
                     // 胶囊文字和大卡片标题是同一份，想胶囊短，这里就不能带「打开」
                     appName,
-                    "前往应用内查看内容",
+                    "前往${appName}查看内容",
                     appName,
                     appIcon,
                     NoticePrefs.islandGlow(ctx),
@@ -140,18 +139,6 @@ object NoticePresenter {
         val store = RuleStore(ctx)
         if (!store.loadRulesEnabled()) return@runCatching null
         UrlUtil.matchDispatch(url, store.loadDispatch(), DispatchRule.FROM_COPY)
-    }.getOrNull()
-
-    private fun labelOf(ctx: Context, pkg: String): String = runCatching {
-        val pm = ctx.packageManager
-        pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString()
-    }.getOrDefault(pkg)
-
-    /** 没命中规则时，这条链接最终会交给谁——通常就是默认浏览器。 */
-    private fun browserFor(ctx: Context, url: String): String? = runCatching {
-        val pm = ctx.packageManager
-        val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-        pm.resolveActivity(view, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
     }.getOrNull()
 
     private fun canPost(ctx: Context): Boolean =

@@ -18,6 +18,10 @@ import android.os.Bundle
  * HyperOS 最多弹一次「允许跳转」确认，用户点一次之后就不再出现。
  *
  * 不加载任何布局，秒进秒退，视觉上几乎察觉不到。
+ *
+ * 结果回写：外层发起跳板时只能记「已发起」（queued），真实结果是这里
+ * startActivity 之后才补进 hook.log 的——ok / fallback / failed 三种，
+ * 免得启动失败也在日志里显示成成功。
  */
 class ForwardActivity : Activity() {
 
@@ -48,8 +52,9 @@ class ForwardActivity : Activity() {
             startActivity(target)
         }.isSuccess
         // 目标不收这条链接（百度网盘就是不收 http 的典型）时，至少让浏览器接住，
-        // 否则用户看到的就是「点通知只弹回 ExLink」
-        if (!started) openFallback()
+        // 否则用户看到的就是「点气泡只弹回 ExLink」
+        val fellBack = if (started) false else openFallback()
+        record(if (started) "ok" else if (fellBack) "fallback" else "failed")
         // 不要立刻 finish：刚拉起来的目标还没完成绘制，这时退掉跳板会把它一起带走
         // （表现就是「启动页闪一下又退回」）。留半秒让目标先进入前台。
         window.decorView.postDelayed({
@@ -59,14 +64,27 @@ class ForwardActivity : Activity() {
         }, 500)
     }
 
-    private fun openFallback() {
-        val url = intent.getStringExtra(EXTRA_FALLBACK) ?: return
-        runCatching {
+    /** 回退浏览器；成功返回 true。 */
+    private fun openFallback(): Boolean {
+        val url = intent.getStringExtra(EXTRA_FALLBACK) ?: return false
+        return runCatching {
             startActivity(
                 Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-        }
+        }.isSuccess
+    }
+
+    /**
+     * 把真实结果补进 hook.log。
+     *
+     * 前缀（pkg / rule / action / url）由发起方拼好传进来，这样两层记录的字段
+     * 完全一致，日志页按 `direct` 行解析时不会出现半截记录。
+     */
+    private fun record(result: String) {
+        val head = intent.getStringExtra(EXTRA_RECORD) ?: return
+        if (!UiPrefs.logging(this)) return
+        HookLogFile.append(this, "direct", "$head result=$result via=forward")
     }
 
     private fun targetOf(from: Intent): Intent? = runCatching {
@@ -81,13 +99,20 @@ class ForwardActivity : Activity() {
     companion object {
         private const val EXTRA_TARGET = "target_intent"
         private const val EXTRA_FALLBACK = "fallback_url"
+        private const val EXTRA_RECORD = "record_head"
 
         /** 包一层跳板 intent，交给 PendingIntent 启动。 */
-        fun wrap(context: Context, target: Intent, fallbackUrl: String? = null): Intent =
+        fun wrap(
+            context: Context,
+            target: Intent,
+            fallbackUrl: String? = null,
+            recordHead: String? = null,
+        ): Intent =
             Intent(context, ForwardActivity::class.java)
                 .putExtra(EXTRA_TARGET, target)
                 .apply {
                     if (!fallbackUrl.isNullOrBlank()) putExtra(EXTRA_FALLBACK, fallbackUrl)
+                    if (!recordHead.isNullOrBlank()) putExtra(EXTRA_RECORD, recordHead)
                 }
     }
 }

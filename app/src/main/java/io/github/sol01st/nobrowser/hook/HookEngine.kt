@@ -27,6 +27,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import io.github.sol01st.nobrowser.core.BrowserResolver
 import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.DefaultRules
 import io.github.sol01st.nobrowser.core.DispatchRule
@@ -915,18 +916,8 @@ internal object HookEngine {
      * 那时拿到的图标和真实点击结果对不上，这里直接返回 null 让调用方回退到通用图标。
      */
     private fun defaultBrowserIcon(activity: Activity): Drawable? = runCatching {
-        val pm = activity.packageManager
-        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
-            .addCategory(Intent.CATEGORY_BROWSABLE)
-        val info = pm.resolveActivity(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
-            ?.activityInfo
-        val pkg = info?.packageName
-        val name = info?.name ?: ""
-        val looksLikeResolver = pkg.isNullOrEmpty() ||
-            pkg == "android" ||
-            pkg.contains("resolver", ignoreCase = true) ||
-            name.contains("Resolver", ignoreCase = true)
-        if (looksLikeResolver) null else pm.getApplicationIcon(pkg)
+        val pkg = BrowserResolver.resolve(activity) ?: return@runCatching null
+        activity.packageManager.getApplicationIcon(pkg)
     }.getOrNull()
 
     /**
