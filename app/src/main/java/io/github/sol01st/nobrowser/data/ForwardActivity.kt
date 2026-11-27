@@ -43,10 +43,13 @@ class ForwardActivity : Activity() {
 
     private fun fire() {
         val target = targetOf(intent)
-        if (target != null) {
+        val started = target != null && runCatching {
             target.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { startActivity(target) }
-        }
+            startActivity(target)
+        }.isSuccess
+        // 目标不收这条链接（百度网盘就是不收 http 的典型）时，至少让浏览器接住，
+        // 否则用户看到的就是「点通知只弹回 ExLink」
+        if (!started) openFallback()
         // 不要立刻 finish：刚拉起来的目标还没完成绘制，这时退掉跳板会把它一起带走
         // （表现就是「启动页闪一下又退回」）。留半秒让目标先进入前台。
         window.decorView.postDelayed({
@@ -54,6 +57,16 @@ class ForwardActivity : Activity() {
             @Suppress("DEPRECATION")
             overridePendingTransition(0, 0)
         }, 500)
+    }
+
+    private fun openFallback() {
+        val url = intent.getStringExtra(EXTRA_FALLBACK) ?: return
+        runCatching {
+            startActivity(
+                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
     }
 
     private fun targetOf(from: Intent): Intent? = runCatching {
@@ -67,9 +80,14 @@ class ForwardActivity : Activity() {
 
     companion object {
         private const val EXTRA_TARGET = "target_intent"
+        private const val EXTRA_FALLBACK = "fallback_url"
 
         /** 包一层跳板 intent，交给 PendingIntent 启动。 */
-        fun wrap(context: Context, target: Intent): Intent =
-            Intent(context, ForwardActivity::class.java).putExtra(EXTRA_TARGET, target)
+        fun wrap(context: Context, target: Intent, fallbackUrl: String? = null): Intent =
+            Intent(context, ForwardActivity::class.java)
+                .putExtra(EXTRA_TARGET, target)
+                .apply {
+                    if (!fallbackUrl.isNullOrBlank()) putExtra(EXTRA_FALLBACK, fallbackUrl)
+                }
     }
 }

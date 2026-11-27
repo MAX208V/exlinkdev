@@ -1,7 +1,9 @@
 package io.github.sol01st.nobrowser.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +36,7 @@ import io.github.sol01st.nobrowser.data.ThemePrefs
 import io.github.sol01st.nobrowser.data.NoticePrefs
 import io.github.sol01st.nobrowser.data.UiPrefs
 import io.github.sol01st.nobrowser.data.notice.NoticePresenter
+import io.github.sol01st.nobrowser.data.notice.LiveNotice
 import io.github.sol01st.nobrowser.data.notice.NoticeStyle
 import io.github.sol01st.nobrowser.data.notice.IslandSupport
 import kotlinx.coroutines.Dispatchers
@@ -48,7 +51,7 @@ import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 
-private const val SYSTEM_UI_PKG = "com.android.systemui"
+private const val HYPERCEILER_PKG = "com.sevtinge.hyperceiler"
 
 private fun themeTitle(mode: ThemeMode): String = when (mode) {
     ThemeMode.SYSTEM -> "跟随系统"
@@ -78,18 +81,29 @@ fun SettingsScreen(
     var noticeStyle by remember { mutableStateOf(NoticePrefs.style(context)) }
     var pendingStyle by remember { mutableStateOf(NoticeStyle.STANDARD) }
     var islandGlow by remember { mutableStateOf(NoticePrefs.islandGlow(context)) }
+    // 三个通知样式共用一个自动清除时长
+    var autoClearSec by remember { mutableStateOf(NoticePrefs.autoClearSeconds(context)) }
+    val autoClearOptions = remember {
+        listOf(3 to "3 秒", 5 to "5 秒", 10 to "10 秒", 30 to "30 秒", 0 to "不自动清除")
+    }
     // 设备能力：非小米、没声明超级岛、协议太低时，这一项直接不出现
     val islandAvailable = remember { IslandSupport.isAvailable(context) }
     val noticeOptions = remember(islandAvailable) {
         buildList {
             add(NoticeStyle.NONE to "无")
             add(NoticeStyle.STANDARD to "标准通知")
+            // Android 16 才有 Live Updates，低版本上这一档和标准通知完全一样，索性不列
+            if (LiveNotice.supported()) add(NoticeStyle.LIVE to "实时通知")
             if (islandAvailable) add(NoticeStyle.MI_ISLAND to "小米超级岛")
         }
     }
-    // 大卡片要在系统界面里放开白名单，所以得勾「系统界面」作用域
-    var systemUiInScope by remember {
-        mutableStateOf(ScopeManager.readScope()?.contains(SYSTEM_UI_PKG) == true)
+    // 大卡片能不能显示，取决于系统界面里的焦点通知白名单有没有被放开。
+    // 我们自己的 hook 走不通（类在 MIUSystemUIPlugin.apk 的独立 ClassLoader 里），
+    // 只能靠 HyperCeiler 这类工具。这里仅检测装没装——它的开关值在私有 prefs 里读不到。
+    val hyperCeilerInstalled = remember {
+        runCatching {
+            context.packageManager.getApplicationInfo(HYPERCEILER_PKG, 0)
+        }.isSuccess
     }
 
     fun hasNoticePermission(): Boolean = ContextCompat.checkSelfPermission(
@@ -296,7 +310,34 @@ fun SettingsScreen(
                             }
                         },
                     )
+                    if (noticeStyle != NoticeStyle.NONE) {
+                        GroupDivider()
+                        GlassDropdownPreference(
+                            title = "自动清除通知",
+                            items = autoClearOptions.map { it.second },
+                            selectedIndex = autoClearOptions.indexOfFirst { it.first == autoClearSec }
+                                .coerceAtLeast(0),
+                            backdrop = LocalGlassBackdrop.current,
+                            onSelectedIndexChange = { index ->
+                                val seconds = autoClearOptions[index].first
+                                autoClearSec = seconds
+                                NoticePrefs.setAutoClearSeconds(context, seconds)
+                            },
+                        )
+                    }
                     if (noticeStyle == NoticeStyle.MI_ISLAND) {
+                        GroupDivider()
+                        BasicComponent(
+                            title = "需要移除焦点通知白名单",
+                            summary = "系统只放行自家应用。需在 HyperCeiler 开启「移除焦点通知白名单」后生效；" +
+                                (
+                                    if (hyperCeilerInstalled) {
+                                        "已检测到 HyperCeiler"
+                                    } else {
+                                        "未检测到 HyperCeiler，需先安装"
+                                    }
+                                    ),
+                        )
                         GroupDivider()
                         BasicComponent(
                             title = "外发光",
@@ -311,37 +352,23 @@ fun SettingsScreen(
                                 )
                             },
                         )
-                        GroupDivider()
-                        BasicComponent(
-                            title = if (systemUiInScope) {
-                                "系统界面作用域"
-                            } else {
-                                "需要勾选系统界面作用域"
-                            },
-                            summary = if (systemUiInScope) {
-                                "已勾选 · 改动作用域后要重启系统界面才会生效"
-                            } else {
-                                "大卡片要放开系统界面里的白名单判定，点一下自动加入"
-                            },
-                            endActions = { if (!systemUiInScope) NxbArrow() },
-                            onClick = {
-                                if (systemUiInScope) {
-                                    toast("已勾选，无需重复添加")
-                                    return@BasicComponent
-                                }
-                                val ok = ScopeManager.setScope(SYSTEM_UI_PKG, true)
-                                systemUiInScope =
-                                    ScopeManager.readScope()?.contains(SYSTEM_UI_PKG) == true
-                                toast(
-                                    if (ok || systemUiInScope) {
-                                        "已加入作用域，重启系统界面后生效"
-                                    } else {
-                                        "加入失败，请到 LSPosed 里手动勾选「系统界面」"
-                                    },
-                                )
-                            },
-                        )
                     }
+                    GroupDivider()
+                    BasicComponent(
+                        title = "常驻通知",
+                        summary = "复制气泡靠前台服务运行，系统要求必须留一条通知；点这里可以去关掉它，关掉后复制气泡照常工作",
+                        endActions = { NxbArrow() },
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        .putExtra(Settings.EXTRA_CHANNEL_ID, "bubble_overlay")
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }.onFailure { toast("打不开系统通知设置，请手动到应用通知里关") }
+                        },
+                    )
                     GroupDivider()
                     BasicComponent(
                         title = "发送测试通知",

@@ -886,9 +886,11 @@ class BubbleOverlayService : Service() {
             )
         }
         return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("复制直达气泡已开启")
-            .setContentText("复制链接时会弹出「打开 XX」提示")
+            // 透明小图标：前台服务的通知去不掉，但状态栏那一格可以留空
+            .setSmallIcon(R.drawable.ic_stat_blank)
+            .setContentTitle("复制气泡")
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setOngoing(true)
             .apply { if (pi != null) setContentIntent(pi) }
             .build()

@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.graphics.drawable.IconCompat
 import io.github.sol01st.nobrowser.R
 
 /**
@@ -45,8 +47,18 @@ object StandardNotice {
         text: String,
         contentIntent: PendingIntent?,
         extras: android.os.Bundle? = null,
+        appIcon: Bitmap? = null,
+        timeoutMs: Long = 0L,
     ): Notification = NotificationCompat.Builder(ctx, CHANNEL_ID)
-        .setSmallIcon(R.drawable.ic_notice_link)
+        // 有目标应用图标就用它：通知左上角就是那枚图标，比固定的链环更认得出来
+        .apply {
+            if (appIcon != null) {
+                setSmallIcon(IconCompat.createWithBitmap(appIcon))
+                setLargeIcon(appIcon)
+            } else {
+                setSmallIcon(R.drawable.ic_notice_link)
+            }
+        }
         .setContentTitle(title)
         .setContentText(text)
         .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -56,6 +68,9 @@ object StandardNotice {
         .setSilent(true)
         .setPriority(NotificationCompat.PRIORITY_DEFAULT)
         .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-        .apply { if (extras != null) addExtras(extras) }
+        .apply {
+            if (timeoutMs > 0) setTimeoutAfter(timeoutMs)
+            if (extras != null) addExtras(extras)
+        }
         .build()
 }

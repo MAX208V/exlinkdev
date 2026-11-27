@@ -12,6 +12,7 @@ import android.os.Build
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.github.sol01st.nobrowser.core.DispatchRule
+import io.github.sol01st.nobrowser.core.OpenIntent
 import io.github.sol01st.nobrowser.core.UrlUtil
 import io.github.sol01st.nobrowser.data.ForwardActivity
 import io.github.sol01st.nobrowser.data.NoticePrefs
@@ -50,7 +51,6 @@ object NoticePresenter {
         lastAt = now
 
         runCatching { notify(ctx, style, url) }
-            .onFailure { trace(ctx, "FAILED " + it.stackTraceToString()) }
     }
 
     @SuppressLint("MissingPermission")
@@ -59,19 +59,24 @@ object NoticePresenter {
 
         val rule = matchRule(ctx, url)
         val targetPkg = rule?.target?.takeIf { it.isNotBlank() }
-        val title = if (targetPkg != null) {
-            "确定打开 ${labelOf(ctx, targetPkg)}"
-        } else {
-            "ExLink 捕获到链接"
-        }
+        // 没命中规则时按系统默认浏览器来展示：右下角气泡认的就是它，
+        // 不能拿 ExLink 自己的名字顶上，否则会弹出「不用内置浏览器打开 + 一长串链接」
+        val displayPkg = targetPkg ?: browserFor(ctx, url)
+        val appName = displayPkg?.let { labelOf(ctx, it) } ?: "浏览器"
+        val title = if (targetPkg != null) "确定打开 $appName" else "用 $appName 打开"
+        // 正文不再放链接：那条 URL 对用户没有信息量，还容易被当成可点的东西
+        val body = "前往${appName}查看内容"
+        val appIcon = AppIcon.bitmap(ctx, displayPkg)
+        val autoClearSec = NoticePrefs.autoClearSeconds(ctx)
+        val timeoutMs = autoClearSec * 1000L
 
-        val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-            if (targetPkg != null) setPackage(targetPkg)
-        }
+        // 和气泡同一套规则翻译：百度网盘这类只认 bdnetdisk:// 的目标，
+        // 用 ACTION_VIEW + http 是打不开的
+        val openIntent = OpenIntent.build(ctx, url, rule)
         val contentIntent = PendingIntent.getActivity(
             ctx,
             0,
-            ForwardActivity.wrap(ctx, openIntent),
+            ForwardActivity.wrap(ctx, openIntent, url),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
@@ -80,23 +85,44 @@ object NoticePresenter {
         val noticeId = BASE_NOTICE_ID + NoticePrefs.nextSeq(ctx)
 
         val notification: Notification = when (style) {
-            NoticeStyle.STANDARD -> StandardNotice.build(ctx, title, url, contentIntent)
+            NoticeStyle.STANDARD -> StandardNotice.build(
+                ctx, title, body, contentIntent,
+                appIcon = appIcon,
+                timeoutMs = timeoutMs,
+            )
 
-            // 实时活动还没接上，先按标准通知发，别让用户选了没反应
-            NoticeStyle.LIVE -> StandardNotice.build(ctx, title, url, contentIntent)
+            // Android 16 的实时通知：状态栏出胶囊，到时自动收回。
+            // 系统不支持或被拒绝时退回标准通知，别让用户选了没反应。
+            NoticeStyle.LIVE -> LiveNotice.build(
+                ctx, title, body, contentIntent,
+                appIcon = appIcon,
+                // 胶囊里只有几个字的空间，带上应用名才有辨识度
+                shortText = "打开$appName",
+                timeoutMs = timeoutMs,
+            ) ?: StandardNotice.build(
+                ctx, title, body, contentIntent,
+                appIcon = appIcon,
+                timeoutMs = timeoutMs,
+            )
 
             NoticeStyle.MI_ISLAND -> StandardNotice.build(
                 ctx,
                 title,
-                url,
+                body,
                 contentIntent,
-                IslandNotice.extras(
+                extras = IslandNotice.extras(
                     ctx,
-                    title,
-                    url,
+                    // 胶囊文字和大卡片标题是同一份，想胶囊短，这里就不能带「打开」
+                    appName,
+                    "前往应用内查看内容",
+                    appName,
+                    appIcon,
                     NoticePrefs.islandGlow(ctx),
                     noticeId.toString(),
+                    autoClearSec,
                 ),
+                appIcon = appIcon,
+                timeoutMs = timeoutMs,
             )
 
             NoticeStyle.NONE -> return
@@ -108,7 +134,6 @@ object NoticePresenter {
         lastNoticeId = noticeId
 
         NotificationManagerCompat.from(ctx).notify(noticeId, notification)
-        trace(ctx, "notify id=$noticeId style=$style")
     }
 
     private fun matchRule(ctx: Context, url: String): DispatchRule? = runCatching {
@@ -122,19 +147,17 @@ object NoticePresenter {
         pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString()
     }.getOrDefault(pkg)
 
+    /** 没命中规则时，这条链接最终会交给谁——通常就是默认浏览器。 */
+    private fun browserFor(ctx: Context, url: String): String? = runCatching {
+        val pm = ctx.packageManager
+        val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        pm.resolveActivity(view, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+    }.getOrNull()
+
     private fun canPost(ctx: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(
                 ctx,
                 Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED
-
-    /** 最简诊断：release 包里 Log 会被 R8 删掉，需要时只能落盘。 */
-    private fun trace(ctx: Context, line: String) {
-        runCatching {
-            val f = java.io.File(ctx.filesDir, "notice_trace.log")
-            if (f.length() > 8_192) f.delete()
-            f.appendText(line + "\n")
-        }
-    }
 }

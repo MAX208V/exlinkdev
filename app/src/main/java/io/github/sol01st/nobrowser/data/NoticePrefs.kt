@@ -15,6 +15,10 @@ object NoticePrefs {
     private const val KEY_STYLE = "notice_style"
     private const val KEY_ISLAND_GLOW = "notice_island_glow"
     private const val KEY_NOTICE_SEQ = "notice_seq"
+    private const val KEY_AUTO_CLEAR = "notice_auto_clear"
+
+    /** 默认 5 秒：看一眼的时间，又不至于一直挂在状态栏。 */
+    private const val DEFAULT_AUTO_CLEAR = 5
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -30,6 +34,13 @@ object NoticePrefs {
 
     fun setIslandGlow(ctx: Context, value: Boolean) {
         sp(ctx).edit().putBoolean(KEY_ISLAND_GLOW, value).commit()
+    }
+
+    /** 自动清除通知的秒数，0 表示不自动清除。三个样式共用一个值。 */
+    fun autoClearSeconds(ctx: Context): Int = sp(ctx).getInt(KEY_AUTO_CLEAR, DEFAULT_AUTO_CLEAR)
+
+    fun setAutoClearSeconds(ctx: Context, value: Int) {
+        sp(ctx).edit().putInt(KEY_AUTO_CLEAR, value).commit()
     }
 
     /**
