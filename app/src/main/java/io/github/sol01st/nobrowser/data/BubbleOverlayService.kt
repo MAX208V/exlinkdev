@@ -574,7 +574,36 @@ class BubbleOverlayService : Service() {
         }
     }
 
-    private fun dbg(line: String) {
+    private fun dbg(line: String) = appendLog("bubble", line)
+
+    /**
+     * 直达记录：日志页「复制」那一栏读的就是这些行。
+     *
+     * system_server 侧的复制触发拿不到宿主 context（provider 会按 uid 拒掉），
+     * 所以「检测到复制」这一步写不了；这里记的是气泡真正经手的那次点击：
+     * 命中哪条规则、准备交给谁、最后成没成。
+     * */
+    private fun logDirect(
+        targetPkg: String?,
+        rule: DispatchRule?,
+        action: String,
+        url: String,
+        result: String,
+        via: String? = null,
+    ) {
+        if (!UiPrefs.logging(this)) return
+        val line = buildString {
+            append("pkg=").append(targetPkg?.ifBlank { null } ?: "-")
+            append(" rule=").append(rule?.name?.ifBlank { null } ?: "-")
+            append(" action=").append(action)
+            append(" url=").append(url)
+            append(" result=").append(result)
+            via?.let { append(" via=").append(it) }
+        }
+        appendLog("direct", line)
+    }
+
+    private fun appendLog(tag: String, line: String) {
         runCatching {
             val f = java.io.File(filesDir, "hook.log")
             if (f.length() > 512 * 1024) {
@@ -582,7 +611,7 @@ class BubbleOverlayService : Service() {
                 f.writeText(kept.joinToString("\n") + "\n")
             }
             val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
-            f.appendText("$ts bubble $line\n")
+            f.appendText("$ts $tag $line\n")
         }
     }
 
@@ -640,6 +669,11 @@ class BubbleOverlayService : Service() {
     /** 真正的起步；[openUrl] 可能是短链展开后的地址。 */
     private fun doLaunch(pkg: String, text: String, openUrl: String, rule: DispatchRule?) {
         val store = RuleStore(this)
+        val actionName = rule?.action ?: "browser"
+        // 每个出口都留一条直达记录，日志页的「复制」那一栏才有内容
+        fun record(result: String, via: String? = null, targetPkg: String? = rule?.target) {
+            logDirect(targetPkg, rule, actionName, openUrl, result, via)
+        }
         val intent = if (rule != null) {
             val intent = when (rule.action) {
                 DispatchRule.OPEN_SEND -> Intent(Intent.ACTION_SEND).apply {
@@ -690,7 +724,10 @@ class BubbleOverlayService : Service() {
         // 加上 system_server 侧 hook 会放行我们自己的后台启动，普通用户完全够用。
         // 只有显式打开「用 root 加速」才走 am start，那时 su 授权框才可能出现。
         val boost = store.loadRootBoost()
-        if (boost && startViaRoot(intent)) return
+        if (boost && startViaRoot(intent)) {
+            record("ok", "root")
+            return
+        }
 
         // 后台服务直接 startActivity 会被系统拦掉（logcat: Abort background activity starts from <uid>）。
         // 正常解法是 system_server 侧的放行 hook（见 CopyDirectHook#installBackgroundStartGuard）；
@@ -705,6 +742,7 @@ class BubbleOverlayService : Service() {
         val hasRoot = RootShell.hasRoot()
         dbg("launch hasRoot=$hasRoot ${intent.dataString}")
         if (hasRoot && startViaRoot(intent)) {
+            record("ok", "root")
             dbg("launch via root")
             return
         }
@@ -715,22 +753,28 @@ class BubbleOverlayService : Service() {
         // 但允许自己先把一个 Activity 拉到前台，再由它启动目标——此时调用方有可见窗口，
         // wakepath 直接放行。所以跳板不是兜底，而是没有 root 时的唯一可行路径。
         if (pendingStart(ForwardActivity.wrap(this, intent))) {
+            record("ok", "forward")
             dbg("launch via forward")
             return
         }
         if (pendingStart(intent)) {
+            record("ok", "pending")
             dbg("launch via pendingIntent")
             return
         }
 
         val handler = intent.resolveActivity(packageManager)
         if (handler == null) {
+            record("fallback", "browser", targetPkg = null)
             dbg("unresolved -> browser ${intent.dataString}")
             toast("目标不收这条链接，改用浏览器")
             openBrowser(openUrl, boost)
             return
         }
-        runCatching { startActivity(intent) }.onFailure {
+        runCatching { startActivity(intent) }.onSuccess {
+            record("ok", "start")
+        }.onFailure {
+            record("failed", "start")
             dbg("startActivity failed ${it.javaClass.simpleName}")
             if (boost && startViaRoot(intent)) return
             toast("启动失败 " + it.javaClass.simpleName)

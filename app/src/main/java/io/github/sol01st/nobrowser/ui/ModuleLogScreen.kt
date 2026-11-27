@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +62,7 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.basic.TabRow
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -82,6 +84,8 @@ fun ModuleLogScreen(onBack: () -> Unit) {
     var rootOk by remember { mutableStateOf(true) }
     var entries by remember { mutableStateOf<List<ModuleLogEntry>>(emptyList()) }
     var interceptedOnly by remember { mutableStateOf(false) }
+    // 0 = 点击（被接管应用里的拦截/放行），1 = 复制（气泡直达）
+    var tab by remember { mutableIntStateOf(0) }
     var autoRefresh by remember { mutableStateOf(UiPrefs.autoRefresh(context)) }
     var logging by remember { mutableStateOf(UiPrefs.logging(context)) }
     var loaded by remember { mutableStateOf(false) }
@@ -106,8 +110,15 @@ fun ModuleLogScreen(onBack: () -> Unit) {
             .onFailure { HintState.show("复制失败") }
     }
 
-    val shown = remember(entries, interceptedOnly) {
-        if (interceptedOnly) entries.filter { it.intercepted } else entries
+    val clickLogs = remember(entries) { entries.filter { !it.isDirect } }
+    val directLogs = remember(entries) { entries.filter { it.isDirect } }
+
+    val shown = remember(clickLogs, directLogs, interceptedOnly, tab) {
+        if (tab == 0) {
+            if (interceptedOnly) clickLogs.filter { it.intercepted } else clickLogs
+        } else {
+            directLogs
+        }
     }
 
     fun copyAll() {
@@ -169,7 +180,10 @@ fun ModuleLogScreen(onBack: () -> Unit) {
         if (!autoRefresh) refresh()
     }
 
-    val listState = rememberLazyListState()
+    // 两项各自记滚动位置：点击那栏动辄上百条，切到复制再切回来不能跳回顶部
+    val clickListState = rememberLazyListState()
+    val directListState = rememberLazyListState()
+    val listState = if (tab == 0) clickListState else directListState
     var menuShow by remember { mutableStateOf(false) }
     // 玻璃级联菜单的锚点：菜单从右上角「更多」长出来
     // 玻璃弹层用窗口坐标定位：记住「更多」按钮的 bounds
@@ -180,7 +194,11 @@ fun ModuleLogScreen(onBack: () -> Unit) {
     NxbPageScaffold(
         title = "模块日志",
         largeTitle = "模块日志",
-        subtitle = if (loaded) "共 ${entries.size} 条 · 拦截 ${entries.count { it.intercepted }} 条" else "",
+        subtitle = when {
+            !loaded -> ""
+            tab == 0 -> "共 ${clickLogs.size} 条 · 拦截 ${clickLogs.count { it.intercepted }} 条"
+            else -> "共 ${directLogs.size} 条 · 直达 ${directLogs.count { it.result == "ok" }} 条"
+        },
         scrollBehavior = scrollBehavior,
         navigationIcon = {
             GlassIconButton(onClick = onBack) {
@@ -206,12 +224,14 @@ fun ModuleLogScreen(onBack: () -> Unit) {
                     anchorBounds = menuBounds,
                     backdrop = bd,
                 ) {
-                    GlassPopupItem(
-                        text = "只看拦截",
-                        summary = if (interceptedOnly) "已开启" else "已关闭",
-                        selected = interceptedOnly,
-                        onClick = { interceptedOnly = !interceptedOnly },
-                    )
+                    if (tab == 0) {
+                        GlassPopupItem(
+                            text = "只看拦截",
+                            summary = if (interceptedOnly) "已开启" else "已关闭",
+                            selected = interceptedOnly,
+                            onClick = { interceptedOnly = !interceptedOnly },
+                        )
+                    }
                     GlassPopupItem(
                         text = "复制到剪贴板",
                         summary = "当前 ${shown.size} 条",
@@ -247,6 +267,17 @@ fun ModuleLogScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             item {
+                // 两项分段：点击（被接管应用里拦了什么）、复制（气泡直达成没成）。
+                // 放列表里跟着滚，不跟顶栏折叠抢位置。
+                TabRow(
+                    tabs = listOf("点击", "复制"),
+                    selectedTabIndex = tab,
+                    onTabSelected = { tab = it },
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
+                )
+            }
+
+            item {
                 GroupCard {
                     BasicComponent(
                         title = "日志记录",
@@ -265,12 +296,19 @@ fun ModuleLogScreen(onBack: () -> Unit) {
             if (loaded && shown.isEmpty()) {
                 item {
                     AppText(
-                        if (!rootOk) {
-                            "还没有记录。到微信等被接管的应用里点一次链接，再回来看；日志开关关着时不会记。"
-                        } else if (entries.isEmpty()) {
-                            "还没有判定记录。\n\n到任一被接管的应用里点一次链接，再回到这一页会自动出现。"
-                        } else {
-                            "已隐藏全部放行记录，右上角菜单里关掉「只看拦截」即可查看。"
+                        when {
+                            tab == 1 ->
+                                "还没有直达记录。\n\n复制一条链接、等气泡弹出来点一下，再回到这一页就会出现；" +
+                                    "只有经手过气泡的复制才会记在这里。"
+
+                            !rootOk ->
+                                "还没有记录。到微信等被接管的应用里点一次链接，再回来看；日志开关关着时不会记。"
+
+                            clickLogs.isEmpty() ->
+                                "还没有判定记录。\n\n到任一被接管的应用里点一次链接，再回到这一页会自动出现。"
+
+                            else ->
+                                "已隐藏全部放行记录，右上角菜单里关掉「只看拦截」即可查看。"
                         },
                         fontSize = 13.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -328,7 +366,14 @@ fun ModuleLogScreen(onBack: () -> Unit) {
                                     )
                                 }
                             }
-                            if (entry.caller != null) {
+                            if (entry.isDirect) {
+                                AppText(
+                                    (entry.rule ?: "未命中规则") +
+                                        if (entry.actionLabel.isNotBlank()) " · ${entry.actionLabel}" else "",
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                )
+                            } else if (entry.caller != null) {
                                 AppText(
                                     "${entry.shortCaller} → ${entry.shortTarget}",
                                     fontSize = 13.sp,
@@ -369,17 +414,25 @@ fun ModuleLogScreen(onBack: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         AppText(
-                            "· 拦截 = 命中了规则，改交给规则里指定的应用；没命中就交给浏览器\n" +
-                                "· 入口未登记 = 这个发起方不在「应用」页的接管列表里\n" +
-                                "· 目标不匹配 = 入口对了，但打开的不是网页容器（比如直接进原生页）\n" +
-                                "· 取不到链接 = 入口和目标都对，但那个字段里没有链接\n" +
-                                "· 扫码识别 = 长按识别二维码，故意放行\n" +
-                                "· 命中白名单 = 域名在白名单里，故意放行",
+                            if (tab == 0) {
+                                "· 拦截 = 命中了规则，改交给规则里指定的应用；没命中就交给浏览器\n" +
+                                    "· 入口未登记 = 这个发起方不在「应用」页的接管列表里\n" +
+                                    "· 目标不匹配 = 入口对了，但打开的不是网页容器（比如直接进原生页）\n" +
+                                    "· 取不到链接 = 入口和目标都对，但那个字段里没有链接\n" +
+                                    "· 扫码识别 = 长按识别二维码，故意放行\n" +
+                                    "· 命中白名单 = 域名在白名单里，故意放行"
+                            } else {
+                                "· 已直达 = 点了气泡，目标应用被正常拉起\n" +
+                                    "· 回退浏览器 = 目标不收这条链接，改用浏览器打开\n" +
+                                    "· 启动失败 = 系统拒绝了这次启动\n" +
+                                    "· 通道 = 实际走的启动方式（root / 前台跳板 / PendingIntent / 直接启动）\n" +
+                                    "· 没点气泡就消失的复制不会记录，这里只有经手过的那些"
+                            },
                             fontSize = 12.sp,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                         AppText(
-                            "记录由被接管的应用实时推回来，最多保留 800 条，超出从头丢弃；要留档请用右上角「导出为 txt」，长按单条可复制。",
+                            "记录实时写入，最多保留 800 条，超出从头丢弃；要留档请用右上角「导出为 txt」，长按单条可复制。",
                             fontSize = 12.sp,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )

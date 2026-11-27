@@ -11,6 +11,10 @@ package io.github.sol01st.nobrowser.data
  *   I unwrap pkg=… url=… to=…
  *   I intercept pkg=… caller=… target=… url=https://…
  *
+ * 另有一类不走 logcat：气泡服务（ExLink 自己进程里）直接写文件的直达记录，
+ * 形如 12:31:08 direct pkg=… rule=… action=… url=… result=ok via=root，
+ * 所以解析时不能拿 tag 一刀切。
+ *
  * 注意 skip 系列是 DEBUG 级别，读的时候必须用 `-s TAG:D`；用 :I 会把它们全过滤掉。
  * pkg 是后加的字段，老日志没有也能解析（显示成未知应用）。
  */
@@ -19,15 +23,26 @@ data class ModuleLogEntry(
     val packageName: String?,
     /** logcat 行首时间，形如 15:42:28。 */
     val time: String?,
-    /** 原始判定结果：intercept / whitelisted / no-entry / no-target / target-mismatch / no-url / scan。 */
+    /** 原始判定结果：intercept / whitelisted / no-entry / no-target / target-mismatch / no-url / scan / direct。 */
     val kind: String,
     val caller: String?,
     val target: String?,
     val url: String?,
     /** skip(no-url) 里回显的取值字段，用于判断是不是字段取错了。 */
     val keys: String?,
+    /** 复制直达：命中的规则名。 */
+    val rule: String? = null,
+    /** 复制直达：ok / fallback / failed。 */
+    val result: String? = null,
+    /** 复制直达：实际走的启动通道 root / forward / pending / start。 */
+    val via: String? = null,
+    /** 复制直达：规则的启动方式 view / send / scheme / copy / browser。 */
+    val action: String? = null,
 ) {
     val intercepted: Boolean get() = kind == "intercept"
+
+    /** 复制直达的记录（由气泡服务写，不走 logcat）。 */
+    val isDirect: Boolean get() = kind == "direct"
 
     val shortCaller: String get() = caller?.substringAfterLast('.') ?: "-"
 
@@ -44,7 +59,25 @@ data class ModuleLogEntry(
             "target-mismatch" -> "放行 · 目标不匹配"
             "no-url" -> "放行 · 取不到链接"
             "scan" -> "放行 · 扫码识别"
+            "direct" -> when (result) {
+                "ok" -> "已直达"
+                "fallback" -> "回退浏览器"
+                "failed" -> "启动失败"
+                else -> "直达"
+            }
+
             else -> "放行 · $kind"
+        }
+
+    /** 复制直达的动作名，列表里当副标题用。 */
+    val actionLabel: String
+        get() = when (action) {
+            "view" -> "直接启动"
+            "send" -> "分享方式"
+            "scheme" -> "自定义 Scheme"
+            "copy" -> "复制后启动"
+            "browser" -> "交给浏览器"
+            else -> ""
         }
 
     /** 复制 / 导出时的一行长文本。 */
@@ -52,8 +85,13 @@ data class ModuleLogEntry(
         append(time ?: "--:--:--")
         append('\t').append(reason)
         packageName?.let { append('\t').append(it) }
-        caller?.let { append('\t').append(it) }
-        target?.let { append(" → ").append(it) }
+        if (isDirect) {
+            rule?.let { append("\t规则=").append(it) }
+            via?.let { append("\t通道=").append(it) }
+        } else {
+            caller?.let { append('\t').append(it) }
+            target?.let { append(" → ").append(it) }
+        }
         url?.let { append('\t').append(it) }
         keys?.let { append("\tkeys=").append(it) }
     }
@@ -64,6 +102,11 @@ object ModuleLog {
     private const val TAG = "ExLinkNoBrowser"
 
     private val TIME_RE = Regex("""^\d{2}-\d{2}\s+(\d{2}:\d{2}:\d{2})""")
+    // 气泡服务直接写文件的行没有日期前缀，只有 HH:mm:ss
+    private val TIME_SHORT_RE = Regex("""^(\d{2}:\d{2}:\d{2})\s""")
+    private val DIRECT_RE = Regex(
+        """direct pkg=(\S+) rule=(.+?) action=(\S+) url=(\S+) result=(\S+?)(?: via=(\S+))?$""",
+    )
     private val INTERCEPT_RE = Regex("""intercept(?: pkg=(\S+))? caller=(\S+) target=(\S+) url=(\S+)""")
     private val SKIP_RE = Regex("""skip\(([\w-]+)\)(?: pkg=(\S+))? caller=(\S+)(?: target=(\S+))?(?: keys=(\S+))?""")
     private val WHITE_NEW_RE = Regex("""whitelisted pkg=(\S+) url=(\S+)""")
@@ -110,8 +153,30 @@ object ModuleLog {
         if (text.isBlank()) return emptyList()
         val out = ArrayList<ModuleLogEntry>()
         for (line in text.lineSequence()) {
-            if (!line.contains(TAG)) continue
+            val direct = line.contains(" direct pkg=")
+            if (!line.contains(TAG) && !direct) continue
             val time = TIME_RE.find(line)?.groupValues?.get(1)
+                ?: TIME_SHORT_RE.find(line)?.groupValues?.get(1)
+
+            if (direct) {
+                val d = DIRECT_RE.find(line) ?: continue
+                out.add(
+                    ModuleLogEntry(
+                        packageName = d.groupValues[1].takeIf { it.isNotBlank() && it != "-" },
+                        time = time,
+                        kind = "direct",
+                        caller = null,
+                        target = d.groupValues[1].takeIf { it.isNotBlank() && it != "-" },
+                        url = d.groupValues[4].takeIf { it.isNotBlank() && it != "-" },
+                        keys = null,
+                        rule = d.groupValues[2].takeIf { it.isNotBlank() && it != "-" },
+                        result = d.groupValues[5].takeIf { it.isNotBlank() },
+                        via = d.groupValues[6].takeIf { it.isNotBlank() },
+                        action = d.groupValues[3].takeIf { it.isNotBlank() },
+                    ),
+                )
+                continue
+            }
 
             val hit = INTERCEPT_RE.find(line)
             if (hit != null) {
