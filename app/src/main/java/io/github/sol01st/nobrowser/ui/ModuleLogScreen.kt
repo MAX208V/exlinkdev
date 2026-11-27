@@ -26,7 +26,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +66,32 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 日志页每项最多显示多少条（新的在前）。 */
 private const val MAX_SHOWN = 50
+
+/** 列表里的一行：同一次操作被应用重复触发时会合并成一条，[count] 是实际次数。 */
+private data class LogRow(val entry: ModuleLogEntry, val count: Int)
+
+/**
+ * 相邻相同记录合并。
+ *
+ * QQ 扫一次码、点一次卡片，宿主会反复创建同一个 Activity，日志里就是连着好几条
+ * 一模一样的记录。合并只在展示层做，不碰写入，导出仍是原始记录。
+ */
+private fun foldSame(list: List<ModuleLogEntry>): List<LogRow> {
+    val out = ArrayList<LogRow>()
+    for (e in list) {
+        val last = out.lastOrNull()
+        if (last != null && sameLog(last.entry, e)) {
+            out[out.size - 1] = last.copy(count = last.count + 1)
+        } else {
+            out.add(LogRow(e, 1))
+        }
+    }
+    return out
+}
+
+private fun sameLog(a: ModuleLogEntry, b: ModuleLogEntry): Boolean =
+    a.kind == b.kind && a.packageName == b.packageName && a.caller == b.caller &&
+        a.target == b.target && a.url == b.url && a.result == b.result && a.rule == b.rule
 
 /**
  * 模块日志页：把 HookEngine 的判定日志（拦截 / 各种放行原因）列出来，只读，不改规则。
@@ -124,7 +149,7 @@ fun ModuleLogScreen(onBack: () -> Unit) {
         } else {
             directLogs
         }
-        list.take(MAX_SHOWN)
+        foldSame(list).take(MAX_SHOWN)
     }
 
     fun copyAll() {
@@ -132,7 +157,7 @@ fun ModuleLogScreen(onBack: () -> Unit) {
             HintState.show("没有可复制的内容")
             return
         }
-        copyText(ModuleLog.toText(shown))
+        copyText(ModuleLog.toText(shown.map { it.entry }))
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -141,7 +166,7 @@ fun ModuleLogScreen(onBack: () -> Unit) {
         if (uri == null) return@rememberLauncherForActivityResult
         val ok = runCatching {
             context.contentResolver.openOutputStream(uri)?.use {
-                it.write(ModuleLog.toText(shown).toByteArray())
+                it.write(ModuleLog.toText(shown.map { row -> row.entry }).toByteArray())
             } ?: error("no stream")
         }.isSuccess
         HintState.show(if (ok) "已导出 ${shown.size} 条日志" else "导出失败")
@@ -202,8 +227,8 @@ fun ModuleLogScreen(onBack: () -> Unit) {
         largeTitle = "模块日志",
         subtitle = when {
             !loaded -> ""
-            tab == 0 -> "最近 ${shown.size} 条 · 拦截 ${shown.count { it.intercepted }} 条"
-            else -> "最近 ${shown.size} 条 · 直达 ${shown.count { it.result == "ok" }} 条"
+            tab == 0 -> "最近 ${shown.size} 条 · 拦截 ${shown.count { it.entry.intercepted }} 条"
+            else -> "最近 ${shown.size} 条 · 直达 ${shown.count { it.entry.result == "ok" }} 条"
         },
         scrollBehavior = scrollBehavior,
         navigationIcon = {
@@ -212,9 +237,8 @@ fun ModuleLogScreen(onBack: () -> Unit) {
             }
         },
         actions = {
-            GlassIconButton(onClick = { refresh() }) {
-                Icon(Icons.Default.Refresh, contentDescription = "刷新")
-            }
+            // 手动刷新去掉了：开着自动刷新时每 3 秒自己拉，关掉自动刷新时进页面也会拉一次，
+            // 留个按钮只会让人以为点了能看到更多（列表本来就只显示最近 50 条）。
             GlassIconButton(
                 onClick = { menuShow = true },
                 modifier = Modifier.onGloballyPositioned { menuBounds = it.boundsInWindow() },
@@ -325,7 +349,8 @@ fun ModuleLogScreen(onBack: () -> Unit) {
 
             if (shown.isNotEmpty()) {
                 item { SmallTitle("最近 ${shown.size} 条 · 长按单条可复制") }
-                items(shown) { entry ->
+                items(shown) { row ->
+                    val entry = row.entry
                     NxbCard(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -363,6 +388,15 @@ fun ModuleLogScreen(onBack: () -> Unit) {
                                         .background(accent.copy(alpha = 0.12f), RoundedCornerShape(50))
                                         .padding(horizontal = 8.dp, vertical = 2.dp),
                                 )
+                                // 同一次操作被应用重复触发时合并显示，避免几行只差毫秒的重复记录
+                                if (row.count > 1) {
+                                    Spacer(Modifier.width(6.dp))
+                                    AppText(
+                                        "×${row.count}",
+                                        fontSize = 11.sp,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                }
                                 Spacer(Modifier.weight(1f))
                                 if (entry.time != null) {
                                     AppText(
@@ -438,8 +472,9 @@ fun ModuleLogScreen(onBack: () -> Unit) {
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                         AppText(
-                            "列表只显示最近 $MAX_SHOWN 条（新的在前），够看「刚才那条为什么没跳」；" +
-                                "文件本身保留更多，要留档请用右上角「导出为 txt」，长按单条可复制。",
+                            "列表只显示最近 $MAX_SHOWN 条（新的在前），同一次操作被应用重复触发时会" +
+                                "合并成一条并标 ×N；文件本身保留更多，要留档请用右上角「导出为 txt」，" +
+                                "长按单条可复制。",
                             fontSize = 12.sp,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
