@@ -3,6 +3,7 @@ package io.github.sol01st.nobrowser.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -88,8 +89,11 @@ internal fun DispatchPasteDialog(
         // 只按安装情况校正「这次导入的」条目，本地已有规则不动
         val adjusted = RuleInstaller.adjust(context, effective)
         val result = RuleMerge.mergeDispatch(rules, adjusted)
-        onApply(result.list, result.added, result.updated)
+        val named = uniqueImportNames(rules, result.list, names)
+        onApply(named, result.added, result.updated)
     }
+
+    /** 重名时按编辑页那套规则补（1）（2），只动这次新增的条目。 */
 
     val pick = picking
     AppDialog(onDismiss) {
@@ -280,6 +284,8 @@ internal fun DispatchExportScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    // 这一页是整页的，必须自己接管返回，否则手势返回会直接退到桌面
+    BackHandler(onBack = onBack)
     var selected by remember(rules) { mutableStateOf(rules.map { true }) }
     var preview by remember { mutableStateOf<String?>(null) }
 
@@ -474,4 +480,31 @@ private fun copyText(context: Context, text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("exlink-rules", text))
     }
+}
+
+/**
+ * 导入时的名称去重：和编辑页保存一致，重名就在后面补（1）（2）…
+ *
+ * 只处理「新增」的条目（合并结果里排在本地规则后面那一段），
+ * 覆盖的条目保持原样，免得一次导入把用户自己分清的名字改掉。
+ */
+internal fun uniqueImportNames(
+    local: List<DispatchRule>,
+    merged: MutableList<DispatchRule>,
+    names: Map<String, String>,
+): MutableList<DispatchRule> {
+    val taken = local.map { it.name.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+    for (i in local.size until merged.size) {
+        val rule = merged[i]
+        val base = rule.name.trim().ifBlank { names[rule.target] ?: rule.target }
+        var result = base
+        var n = 1
+        while (result in taken) {
+            result = "$base（$n）"
+            n++
+        }
+        taken += result
+        merged[i] = rule.copy(name = result)
+    }
+    return merged
 }

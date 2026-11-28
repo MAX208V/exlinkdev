@@ -201,14 +201,11 @@ fun DispatchScreen(
     // 导出页也是整页：一起把底栏和加号收起来，否则它们会压在导出按钮上
     LaunchedEffect(isEditing, exporting) { onEditingChange(isEditing || exporting) }
 
-    // 必须放在 LaunchedEffect 之后：就地 return，别把下面的列表也组合一遍
-    if (exporting) {
-        DispatchExportScreen(
-            rules = rules,
-            names = names,
-            onBack = { exporting = false },
-        )
-        return
+    // 0 = 列表、1 = 编辑、2 = 导出：导出和编辑同级，转场方向才一致
+    val pageLevel = when {
+        exporting -> 2
+        editing != null -> 1
+        else -> 0
     }
 
     // 共用加号在 AppRoot：只认「计数变了」，页面重建时把当前值当基线，
@@ -246,9 +243,9 @@ fun DispatchScreen(
     AnimatedContent(
         // 用「是否处于编辑态」当作动画键：新增保存后索引会从 -1 变成 0，
         // 如果拿索引当键，保存成功会白滑一次转场
-        targetState = editing != null,
+        targetState = pageLevel,
         transitionSpec = {
-            val forward = !initialState
+            val forward = targetState > initialState
             if (forward) {
                 (
                     slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it } +
@@ -269,9 +266,17 @@ fun DispatchScreen(
         },
         label = "dispatchEditing",
         modifier = Modifier.fillMaxSize(),
-    ) { isEditing ->
+    ) { page ->
+        if (page == 2) {
+            DispatchExportScreen(
+                rules = rules,
+                names = names,
+                onBack = { exporting = false },
+            )
+            return@AnimatedContent
+        }
         val index = editing ?: 0
-        if (isEditing) {
+        if (page == 1) {
             DispatchEditScreen(
                 initial = rules.getOrNull(index) ?: DispatchRule(),
                 isNew = index < 0,
@@ -382,7 +387,7 @@ fun DispatchScreen(
                 // 重复的覆盖、不重复的新增：以前是直接往后追加，同一份仓库拉两次就出现两条一样的规则
                 val adjusted = RuleInstaller.adjust(context, imported)
                 val result = RuleMerge.mergeDispatch(rules, adjusted)
-                commit(result.list)
+                commit(uniqueImportNames(rules, result.list, names))
                 cloudOpen = false
                 val off = adjusted.count { !it.enabled }
                 val tail = if (off > 0) "，$off 条目标应用未安装已关闭" else ""

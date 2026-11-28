@@ -260,6 +260,10 @@ class RuleStore(context: Context) {
 
     fun exportJson(list: List<TargetApp>): String = configJson(list, loadDispatch())
 
+    /** 只导出勾选的子集：接管应用与直达规则各带一部分，结构仍是备份恢复认的那份。 */
+    fun exportJson(apps: List<TargetApp>, dispatch: List<DispatchRule>): String =
+        configJson(apps, dispatch)
+
     fun importJson(text: String): MutableList<TargetApp>? {
         val list = RulesCodec.decode(text)
         return if (list.isEmpty()) null else list

@@ -101,6 +101,7 @@ private fun Route.saveKey(): String = when (this) {
     Route.Logs -> "logs"
     Route.Backup -> "backup"
     Route.BackupRecords -> "backupRecords"
+    Route.ExportRules -> "exportRules"
     Route.Notice -> "notice"
     is Route.Edit -> "edit:" + pkg
 }
@@ -122,6 +123,9 @@ sealed interface Route {
 
     /** 通知设置页：样式 / 自动清除 / 超级岛 / 常驻通知。 */
     data object Notice : Route
+
+    /** 导出规则页：勾选接管应用与直达规则，导出一份 JSON。 */
+    data object ExportRules : Route
 }
 
 /** 路由层级，用于决定转场方向（进栈从右滑入，出栈从左滑入）。 */
@@ -619,7 +623,14 @@ fun AppRoot() {
                         store = store,
                         onBack = { route = Route.Root },
                         onOpenRecords = { route = Route.BackupRecords },
+                        onOpenExportRules = { route = Route.ExportRules },
                         onRestore = { restored -> applyRestored(restored) },
+                    )
+
+                    is Route.ExportRules -> ExportRulesScreen(
+                        store = store,
+                        apps = apps,
+                        onBack = { route = Route.Backup },
                     )
 
                     is Route.BackupRecords -> BackupRecordsScreen(

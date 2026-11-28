@@ -80,6 +80,8 @@ fun BackupScreen(
     store: RuleStore,
     onBack: () -> Unit,
     onOpenRecords: () -> Unit,
+    /** 进「导出规则」选择页：勾选单条或多条，分开列出接管规则与直达规则。 */
+    onOpenExportRules: () -> Unit,
     onRestore: (List<TargetApp>) -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -204,25 +206,6 @@ fun BackupScreen(
     }
 
     // ---------- 系统文件选择器 ----------
-    val exportRulesLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
-    ) { uri ->
-        if (uri != null) {
-            val ok = runCatching {
-                context.contentResolver.openOutputStream(uri)?.use {
-                    it.write(store.exportJson(apps).toByteArray())
-                } ?: error("no stream")
-            }.isSuccess
-            toast(
-                if (ok) {
-                    "已导出 ${apps.size} 个应用的规则 + ${store.loadDispatch().size} 条直达规则"
-                } else {
-                    "导出失败"
-                },
-            )
-        }
-    }
-
     val exportFullLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
@@ -446,8 +429,8 @@ fun BackupScreen(
                 GroupCard {
                     BasicComponent(
                         title = "导出规则",
-                        summary = "接管应用规则 + 直达规则，适合发给别人",
-                        onClick = { exportRulesLauncher.launch("exlink-rules.json") },
+                        summary = "勾选单条或多条，接管规则与直达规则分开选",
+                        onClick = onOpenExportRules,
                     )
                     GroupDivider()
                     BasicComponent(
