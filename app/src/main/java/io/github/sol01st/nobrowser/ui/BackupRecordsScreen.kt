@@ -134,6 +134,15 @@ fun BackupRecordsScreen(
         }
     }
 
+    /** 当前 tab 的状态行文案：切回云端时不该只剩一片空白。 */
+    fun cloudSummary() {
+        if (!dav.ready) {
+            lastResult = "云端还没配置，先去上一页填 WebDAV 连接"
+            return
+        }
+        lastResult = if (cloudFiles.isEmpty()) "云端还没有备份" else "云端 ${cloudFiles.size} 份备份"
+    }
+
     fun refresh() {
         localFiles = store.backups()
         cloudLoaded = false
@@ -321,8 +330,17 @@ fun BackupRecordsScreen(
                     options = listOf("本地", "云端"),
                     selected = tab,
                     onSelect = { index ->
-                        tab = index
-                        if (index == 1 && !cloudLoaded) loadCloud()
+                        if (index != tab) {
+                            tab = index
+                            // 状态行属于刚离开的那一侧（比如「云端 3 份备份」），
+                            // 不清掉的话切回本地它还挂在那儿，看着像本地有 3 份云端备份
+                            lastResult = ""
+                            when {
+                                index != 1 -> Unit
+                                !cloudLoaded -> loadCloud()
+                                else -> cloudSummary()
+                            }
+                        }
                     },
                 )
             }
