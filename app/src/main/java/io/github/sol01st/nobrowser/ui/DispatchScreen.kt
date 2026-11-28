@@ -51,6 +51,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
@@ -106,7 +108,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.state.ToggleableState
 import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.PullToRefresh
@@ -137,6 +141,45 @@ internal fun matchLabel(mode: String): String = when (mode) {
 /** 摘要里把多行匹配内容压成一行。 */
 internal fun matchSummary(match: String): String =
     match.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" / ")
+
+/**
+ * 匹配精度：数值越大越具体，只在「整理」排序和列表徽标里用。
+ *
+ * 只有域名匹配能静态判断精度——域名段数越多，覆盖范围越窄：
+ * `pan.baidu.com` 只命中这一个子域，`meituan.com` 会连带 `waimai.meituan.com`。
+ * 正则和文本没法静态算出宽窄，各占一个固定档位，不做「猜的排序」。
+ */
+private fun precisionOf(rule: DispatchRule): Int {
+    if (rule.matchMode == DispatchRule.MATCH_EXACT) return 5
+    if (rule.matchMode == DispatchRule.MATCH_REGEX) return 3
+    if (rule.matchMode == DispatchRule.MATCH_TEXT) return 1
+    val patterns = rule.match.split('\n')
+        .flatMap { line -> line.split(',', '，', ' ', '\t', '、') }
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    // 一条规则写多个域名时取最具体的那个：只要有一个能命中，这条就算那个精度
+    val segs = patterns.maxOfOrNull { p ->
+        p.lowercase()
+            .removePrefix("http://").removePrefix("https://")
+            .removePrefix("=").removePrefix("*.")
+            .substringBefore('/').substringBefore('?')
+            .count { it == '.' } + 1
+    } ?: 1
+    return when {
+        segs >= 3 -> 4
+        segs == 2 -> 2
+        else -> 1
+    }
+}
+
+/** 列表摘要里的精度徽标。 */
+private fun precisionLabel(rule: DispatchRule): String = when (precisionOf(rule)) {
+    5 -> "精确"
+    4 -> "子域"
+    3 -> "正则"
+    2 -> "域名"
+    else -> "泛匹配"
+}
 
 private fun actionDescription(action: String): String = when (action) {
     DispatchRule.OPEN_SEND -> "以文本分享的方式交给目标应用，适合解析、下载类工具"
@@ -210,7 +253,17 @@ fun DispatchScreen(
     var testOpen by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var rulesEnabled by remember { mutableStateOf(store.loadRulesEnabled()) }
-    var pendingDelete by remember { mutableStateOf<Int?>(null) }
+    /** 选择模式：长按任意一行进入，顶栏换成「已选 N」，行内出现勾选圈和拖动把手。 */
+    var selecting by remember { mutableStateOf(false) }
+    /** 已选规则的 key（target|match）。用 key 而不是下标：拖过一次顺序就变了，下标会指错行。 */
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    /** 批量删除确认。 */
+    var deleteOpen by remember { mutableStateOf(false) }
+    /** 整理弹窗，以及三个可叠加的排序维度。 */
+    var sortOpen by remember { mutableStateOf(false) }
+    var sortPrecision by remember { mutableStateOf(true) }
+    var sortEnabled by remember { mutableStateOf(false) }
+    var sortName by remember { mutableStateOf(false) }
     /** 拖动排序期间的临时顺序；null 表示没在拖，此时显示 rules 本身。 */
     var dragOrder by remember { mutableStateOf<List<DispatchRule>?>(null) }
     /** 正在拖的那一行：用 target+match 当稳定 key，换位时这块组合状态才不会丢。 */
@@ -243,7 +296,10 @@ fun DispatchScreen(
 
     val isEditing = editing != null
     // 导出页也是整页：一起把底栏和加号收起来，否则它们会压在导出按钮上
-    LaunchedEffect(isEditing, exporting) { onEditingChange(isEditing || exporting) }
+    // 选择模式同样收起底栏：顶栏要放删除和整理，底下再压一条导航栏会显得很挤
+    LaunchedEffect(isEditing, exporting, selecting) {
+        onEditingChange(isEditing || exporting || selecting)
+    }
 
     // 0 = 列表、1 = 编辑、2 = 导出：导出和编辑同级，转场方向才一致
     val pageLevel = when {
@@ -276,6 +332,69 @@ fun DispatchScreen(
             if (!ok) HintState.show("配置下发失败：LSPosed 未连接，且没有 root 权限")
         }
     }
+
+    /** 退出选择模式：顶栏、行内勾选圈、拖动把手一起收起来。 */
+    fun exitSelect() {
+        selecting = false
+        selected = emptySet()
+    }
+
+    /** 点一行：选择模式下切换选中（允许一条不剩，退出由用户自己按 X 或返回键），否则进编辑页。 */
+    fun toggleSelect(k: String) {
+        selected = if (k in selected) selected - k else selected + k
+    }
+
+    /**
+     * 当前搜索条件下可见的规则 key。
+     *
+     * 选择模式的全选只作用在这批上：开着搜索时把看不见的规则也选上，
+     * 随后点删除会删掉一堆屏幕上根本没有的条目。
+     */
+    fun visibleKeys(): Set<String> {
+        val q = search.trim()
+        val base = if (q.isEmpty()) {
+            rules
+        } else {
+            rules.filter {
+                it.name.contains(q, true) ||
+                    it.match.contains(q, true) ||
+                    it.target.contains(q, true) ||
+                    (names[it.target] ?: "").contains(q, true)
+            }
+        }
+        return base.map { ruleKey(it) }.toSet()
+    }
+
+    /** 整理：按勾选的维度依次比较，稳定排序，结果直接落盘并下发。 */
+    fun applySort() {
+        val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
+        val sorted = rules.sortedWith { a, b ->
+            var r = 0
+            if (sortPrecision) r = precisionOf(b) - precisionOf(a)
+            if (r == 0 && sortEnabled) {
+                r = if (a.enabled == b.enabled) 0 else if (a.enabled) -1 else 1
+            }
+            if (r == 0 && sortName) {
+                val na = a.name.ifBlank { names[a.target] ?: a.target }
+                val nb = b.name.ifBlank { names[b.target] ?: b.target }
+                r = collator.compare(na, nb)
+            }
+            r
+        }
+        if (sorted.map { ruleKey(it) } == rules.map { ruleKey(it) }) {
+            sortOpen = false
+            exitSelect()
+            HintState.show("顺序没有变化")
+            return
+        }
+        commit(sorted.toMutableList())
+        sortOpen = false
+        exitSelect()
+        HintState.show("已整理，顺序即匹配优先级")
+    }
+
+    // 选择模式下侧滑/返回键先退选择，不直接退出应用
+    BackHandler(enabled = selecting) { exitSelect() }
 
     /**
      * 列表页与编辑页之间的横滑转场。
@@ -353,25 +472,73 @@ fun DispatchScreen(
             )
         } else {
 
-    pendingDelete?.let { idx ->
-        val target = rules.getOrNull(idx)
-        AppDialog({ pendingDelete = null }) {
+    if (deleteOpen) {
+        val count = rules.count { ruleKey(it) in selected }
+        AppDialog({ deleteOpen = false }) {
             AppText("删除规则", fontSize = 18.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(8.dp))
-            val title = target?.let { r -> r.name.ifBlank { names[r.target] ?: r.target } } ?: ""
-            AppText("「" + title + "」会被删除。", fontSize = 14.sp)
+            AppText("已选中的 $count 条规则会被删除。", fontSize = 14.sp)
             Spacer(Modifier.height(12.dp))
             DialogActions {
-                DialogAction("取消", onClick = { pendingDelete = null })
+                DialogAction("取消", onClick = { deleteOpen = false })
                 DialogAction(
                     "删除",
                     primary = true,
                     onClick = {
-                        val list = rules.toMutableList()
-                        if (idx in list.indices) list.removeAt(idx)
-                        commit(list)
-                        pendingDelete = null
-                        HintState.show("已删除")
+                        val rest = rules.filterNot { ruleKey(it) in selected }
+                        val removed = rules.size - rest.size
+                        commit(rest.toMutableList())
+                        deleteOpen = false
+                        exitSelect()
+                        HintState.show("已删除 $removed 条")
+                    },
+                )
+            }
+        }
+    }
+
+    if (sortOpen) {
+        AppDialog({ sortOpen = false }) {
+            AppText("整理规则", fontSize = 18.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
+            AppText(
+                "勾选的维度会依次比较，规则顺序就是匹配优先级。",
+                fontSize = 12.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+            Spacer(Modifier.height(6.dp))
+            SortOptionRow(
+                title = "按匹配精度",
+                summary = "具体子域排在主域名、正则之前",
+                checked = sortPrecision,
+                onCheckedChange = { sortPrecision = it },
+            )
+            GroupDivider()
+            SortOptionRow(
+                title = "已启用在前",
+                summary = "开启的规则置顶，关闭的沉底",
+                checked = sortEnabled,
+                onCheckedChange = { sortEnabled = it },
+            )
+            GroupDivider()
+            SortOptionRow(
+                title = "按名称 (A-Z)",
+                summary = "按规则名称拼音或字母顺序",
+                checked = sortName,
+                onCheckedChange = { sortName = it },
+            )
+            Spacer(Modifier.height(12.dp))
+            DialogActions {
+                DialogAction("取消", onClick = { sortOpen = false })
+                DialogAction(
+                    "应用排序",
+                    primary = true,
+                    onClick = {
+                        if (!sortPrecision && !sortEnabled && !sortName) {
+                            HintState.show("先勾一个排序方式")
+                        } else {
+                            applySort()
+                        }
                     },
                 )
             }
@@ -417,22 +584,6 @@ fun DispatchScreen(
                     exporting = true
                 },
             )
-            GroupDivider()
-            BasicComponent(
-                title = "按名称重排顺序",
-                summary = "恢复成拼音序；实际匹配顺序也会一起改",
-                onClick = {
-                    menuOpen = false
-                    val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
-                    val sorted = rules.sortedWith { a, b ->
-                        val na = a.name.ifBlank { names[a.target] ?: a.target }
-                        val nb = b.name.ifBlank { names[b.target] ?: b.target }
-                        collator.compare(na, nb)
-                    }
-                    commit(sorted.toMutableList())
-                    HintState.show("已按名称重排")
-                },
-            )
             Spacer(Modifier.height(10.dp))
             DialogActions {
                 DialogAction("关闭", onClick = { menuOpen = false })
@@ -473,20 +624,64 @@ fun DispatchScreen(
 
     val scrollBehavior = MiuixScrollBehavior(state = barState)
 
+    /** 选择模式的关闭按钮：放左侧，和二级页的返回箭头同一位置。 */
+    val selectClose: (@Composable () -> Unit)? = if (selecting) {
+        {
+            GlassIconButton(onClick = { exitSelect() }) {
+                Icon(Icons.Default.Close, contentDescription = "退出选择")
+            }
+        }
+    } else {
+        null
+    }
+
     NxbPageScaffold(
-        title = "点击和复制应用直达",
-        largeTitle = "点击和复制应用直达",
+        title = if (selecting) "已选 ${selected.size}" else "点击和复制应用直达",
+        largeTitle = if (selecting) "已选 ${selected.size}" else "点击和复制应用直达",
         scrollBehavior = scrollBehavior,
         // 副标题只留一行：两行时折叠后小标题和两行说明会挤在一起，观感很乱
-        subtitle = "点击：被接管应用内触发；复制：任意应用触发",
+        subtitle = if (selecting) {
+            "点按选择，拖右侧把手调整顺序"
+        } else {
+            "点击：被接管应用内触发；复制：任意应用触发"
+        },
+        navigationIcon = selectClose,
         // 新增规则的加号不在这里画：提到 AppRoot 层与应用页共用同一颗，
         // Tab 用 Crossfade 切换时两边同时存在，各画一颗会叠出"闪一下"。
         actions = {
-            GlassIconButton(onClick = { testOpen = true }) {
-                Icon(Icons.Default.PlayArrow, contentDescription = "测试规则")
-            }
-            GlassIconButton(onClick = { menuOpen = true }) {
-                Icon(Icons.Default.MoreVert, contentDescription = "导入导出")
+            if (selecting) {
+                // 全选 / 取消全选：只作用于当前搜索条件下看得见的那些
+                GlassIconButton(onClick = {
+                    val keys = visibleKeys()
+                    selected = if (keys.isNotEmpty() && selected.containsAll(keys)) {
+                        selected - keys
+                    } else {
+                        selected + keys
+                    }
+                }) {
+                    Icon(Icons.Default.Check, contentDescription = "全选")
+                }
+                // 整理与删除都收到顶栏：底部工具栏会压住列表，也不符合 Miuix 的观感
+                GlassIconButton(onClick = { sortOpen = true }) {
+                    Icon(Icons.Default.List, contentDescription = "整理规则")
+                }
+                GlassIconButton(onClick = {
+                    // 允许「已选 0」停在选择模式里，这时删除不该弹一个「0 条会被删除」的框
+                    if (selected.isEmpty()) {
+                        HintState.show("还没有选中规则")
+                    } else {
+                        deleteOpen = true
+                    }
+                }) {
+                    Icon(Icons.Default.Delete, contentDescription = "删除选中")
+                }
+            } else {
+                GlassIconButton(onClick = { testOpen = true }) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = "测试规则")
+                }
+                GlassIconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "导入导出")
+                }
             }
         },
     ) { barHeight ->
@@ -498,12 +693,15 @@ fun DispatchScreen(
         PullToRefresh(
             isRefreshing = refreshing,
             onRefresh = {
-                refreshing = true
-                rules = store.loadDispatch()
-                rulesEnabled = store.loadRulesEnabled()
-                scope.launch {
-                    delay(600)
-                    refreshing = false
+                // 选择模式下不刷新：重读磁盘会把列表换成另一份实例，选中状态就对不上了
+                if (!selecting) {
+                    refreshing = true
+                    rules = store.loadDispatch()
+                    rulesEnabled = store.loadRulesEnabled()
+                    scope.launch {
+                        delay(600)
+                        refreshing = false
+                    }
                 }
             },
             modifier = Modifier.fillMaxSize(),
@@ -591,19 +789,11 @@ fun DispatchScreen(
                         }
                     }
 
-                    if (search.isBlank() && rules.size > 1) {
+                    // 列表越靠前越先命中，长按才是多选入口：这两句只在普通模式下给
+                    if (!selecting && search.isBlank() && rules.size > 1) {
                         item {
                             AppText(
-                                "长按行尾把手拖动调整顺序，越靠前越先命中",
-                                fontSize = 12.sp,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                modifier = Modifier.padding(start = 28.dp, top = 4.dp, bottom = 2.dp),
-                            )
-                        }
-                    } else if (search.isNotBlank()) {
-                        item {
-                            AppText(
-                                "搜索时不能调顺序，清空关键词后再拖",
+                                "长按规则可多选、整理或删除；越靠前越先命中",
                                 fontSize = 12.sp,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 modifier = Modifier.padding(start = 28.dp, top = 4.dp, bottom = 2.dp),
@@ -633,8 +823,9 @@ fun DispatchScreen(
                         }
                     } else {
                         item {
-                            // 拖动只在「没搜索」时开放：搜索态下 visible 是子集，位置和真实索引对不上。
-                            val canDrag = search.isBlank() && visible.size > 1
+                            // 拖动只在「选择模式且没搜索」时开放：搜索态下 visible 是子集，
+                            // 位置和真实索引对不上；平时不显示把手，避免列表看着像编辑态。
+                            val canDrag = selecting && search.isBlank() && visible.size > 1
                             val density = LocalDensity.current
                             val rowH = if (rowHeightPx > 0) rowHeightPx else with(density) { 58.dp.roundToPx() }
                             GroupCard {
@@ -683,10 +874,13 @@ fun DispatchScreen(
                                             CompactRuleRow(
                                                 dimmed = !rulesEnabled,
                                                 title = rule.name.ifBlank { names[rule.target] ?: rule.target },
-                                                summary = "${matchLabel(rule.matchMode)} " +
+                                                // 精度放在最前：整理按精度排序后，列表顺序才有解释力
+                                                summary = "${precisionLabel(rule)} " +
                                                     "${matchSummary(rule.match)} · ${actionLabel(rule.action)}",
                                                 pkg = rule.target,
                                                 enabled = rule.enabled,
+                                                selecting = selecting,
+                                                selected = k in selected,
                                                 onToggle = { enabled ->
                                                     // 不能用组合期快照（shown/index）：手势块与行是复用的，
                                                     // 顺序一变旧索引就指向别的规则了。按 key 现查。
@@ -698,14 +892,18 @@ fun DispatchScreen(
                                                     }
                                                 },
                                                 onClick = {
-                                                    if (dragOrder == null) {
+                                                    if (selecting) {
+                                                        if (dragOrder == null) toggleSelect(k)
+                                                    } else if (dragOrder == null) {
                                                         val at = rules.indexOfFirst { ruleKey(it) == k }
                                                         if (at >= 0) editing = at
                                                     }
                                                 },
                                                 onLongClick = {
-                                                    val at = rules.indexOfFirst { ruleKey(it) == k }
-                                                    if (at >= 0) pendingDelete = at
+                                                    if (!selecting) {
+                                                        selecting = true
+                                                        selected = setOf(k)
+                                                    }
                                                 },
                                                 handleModifier = if (canDrag) {
                                                     Modifier.pointerInput(k, visible.size) {
@@ -1635,22 +1833,63 @@ private fun CompactRuleRow(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     dimmed: Boolean = false,
-    /** 拖拽把手的手势修饰符；null 表示这行不可拖动（搜索态）。 */
+    /** 拖拽把手的手势修饰符；null 表示这行不可拖动（非选择模式或搜索态）。 */
     handleModifier: Modifier? = null,
+    /** 选择模式：行首出现勾选圈、右侧出现把手、开关让位。 */
+    selecting: Boolean = false,
+    /** 选择模式下这一行是否已选中。 */
+    selected: Boolean = false,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            // 总开关关闭时：整行压暗、点按不进编辑、开关也不让动；
-            // 但长按删除要留着 —— 暂停期间照样可以清理不要的规则
-            .alpha(if (dimmed) 0.4f else 1f)
+            // 选择模式下不压暗：否则勾选圈和图标一起变得看不清
+            .alpha(if (dimmed && !selecting) 0.4f else 1f)
+            .background(
+                if (selecting && selected) {
+                    MiuixTheme.colorScheme.primary.copy(alpha = 0.10f)
+                } else {
+                    Color.Transparent
+                },
+            )
             .combinedClickable(
-                onClick = { if (!dimmed) onClick() },
+                // 总开关关闭时也允许选择：暂停期间照样能清理不要的规则
+                onClick = { if (!dimmed || selecting) onClick() },
                 onLongClick = onLongClick,
             )
             .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selecting) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) MiuixTheme.colorScheme.primary else Color.Transparent,
+                    )
+                    .border(
+                        1.5.dp,
+                        if (selected) {
+                            MiuixTheme.colorScheme.primary
+                        } else {
+                            MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.35f)
+                        },
+                        CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        Icons.Default.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = Color.White,
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+        }
         AppIcon(pkg, size = 28.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -1663,13 +1902,15 @@ private fun CompactRuleRow(
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         }
-        Switch(
-            checked = enabled,
-            onCheckedChange = if (dimmed) null else onToggle,
-            enabled = !dimmed,
-            // 总开关关闭时开关本身也再淡一档，否则那抹蓝色比灰掉的文字还抢眼
-            modifier = Modifier.alpha(if (dimmed) 0.6f else 1f),
-        )
+        if (!selecting) {
+            Switch(
+                checked = enabled,
+                onCheckedChange = if (dimmed) null else onToggle,
+                enabled = !dimmed,
+                // 总开关关闭时开关本身也再淡一档，否则那抹蓝色比灰掉的文字还抢眼
+                modifier = Modifier.alpha(if (dimmed) 0.6f else 1f),
+            )
+        }
         if (handleModifier != null) {
             Box(
                 modifier = handleModifier.size(40.dp),
@@ -1683,7 +1924,47 @@ private fun CompactRuleRow(
                 )
             }
         }
-        NxbArrowStrong()
+        if (!selecting) NxbArrowStrong()
+    }
+}
+
+/**
+ * 整理弹窗里的一行：整行可点，右侧是 Miuix 的 Checkbox。
+ *
+ * 三个维度可叠加，比较顺序固定为「精度 → 启用 → 名称」，跟弹窗里的排列一致。
+ */
+@Composable
+private fun SortOptionRow(
+    title: String,
+    summary: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { onCheckedChange(!checked) }
+            .padding(start = 2.dp, end = 2.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            AppText(title, fontSize = 15.sp)
+            Spacer(Modifier.height(2.dp))
+            AppText(
+                summary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Checkbox(
+            state = if (checked) ToggleableState.On else ToggleableState.Off,
+            onClick = { onCheckedChange(!checked) },
+        )
     }
 }
 
