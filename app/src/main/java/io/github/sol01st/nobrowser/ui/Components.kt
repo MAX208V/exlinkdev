@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,6 +109,8 @@ fun AppText(
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Ellipsis,
     textAlign: TextAlign? = null,
+    /** 导出预览这类需要对齐的场合用等宽字体。 */
+    fontFamily: FontFamily? = null,
 ) {
     BasicText(
         text = text,
@@ -118,6 +121,7 @@ fun AppText(
             lineHeight = fontSize * 1.45f,
             fontWeight = fontWeight,
             textAlign = textAlign ?: TextAlign.Start,
+            fontFamily = fontFamily,
         ),
         overflow = overflow,
         maxLines = maxLines,

@@ -43,20 +43,11 @@ object CloudRules {
         }
     }
 
-    fun parse(text: String): List<DispatchRule> {
-        val body = text.trim().removePrefix("\uFEFF")
-        if (body.isEmpty()) return emptyList()
-        val normalized = when {
-            body.startsWith("[") -> """{"dispatch":$body}"""
-            body.startsWith("{") -> {
-                val obj = runCatching { JSONObject(body) }.getOrNull()
-                val rules = obj?.optJSONArray("rules")
-                if (rules != null) """{"dispatch":$rules}""" else body
-            }
-            else -> return emptyList()
-        }
-        return RulesCodec.decodeDispatch(normalized)
-    }
+    /**
+     * 解析规则文本：裸数组 `[{...}]`、`{"dispatch": [...]}`、`{"rules": [...]}`，
+     * 以及**单条规则对象** `{...}` 都认（粘贴导入时最常见的就是最后这种）。
+     */
+    fun parse(text: String): List<DispatchRule> = RulesCodec.parseLoose(text)
 
     /** 把一批规则编码成可分享的 JSON（给「导出给朋友」用，暂未接 UI）。 */
     fun encode(rules: List<DispatchRule>): String =

@@ -72,6 +72,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.sol01st.nobrowser.core.DispatchRule
+import io.github.sol01st.nobrowser.core.RuleMerge
+import io.github.sol01st.nobrowser.core.TextRules
 import io.github.sol01st.nobrowser.core.UrlUtil
 import io.github.sol01st.nobrowser.data.CloudRules
 import io.github.sol01st.nobrowser.data.RuleInstaller
@@ -93,7 +95,7 @@ import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 启动方式的界面文案。 */
-private fun actionLabel(action: String): String = when (action) {
+internal fun actionLabel(action: String): String = when (action) {
     DispatchRule.OPEN_SEND -> "分享方式"
     DispatchRule.OPEN_SCHEME -> "自定义 Scheme"
     DispatchRule.OPEN_COPY -> "复制后启动"
@@ -101,7 +103,7 @@ private fun actionLabel(action: String): String = when (action) {
 }
 
 /** 匹配模式的界面文案。 */
-private fun matchLabel(mode: String): String = when (mode) {
+internal fun matchLabel(mode: String): String = when (mode) {
     DispatchRule.MATCH_EXACT -> "精确匹配"
     DispatchRule.MATCH_REGEX -> "正则表达式"
     DispatchRule.MATCH_TEXT -> "文本匹配"
@@ -109,7 +111,7 @@ private fun matchLabel(mode: String): String = when (mode) {
 }
 
 /** 摘要里把多行匹配内容压成一行。 */
-private fun matchSummary(match: String): String =
+internal fun matchSummary(match: String): String =
     match.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" / ")
 
 private fun actionDescription(action: String): String = when (action) {
@@ -185,12 +187,29 @@ fun DispatchScreen(
     var search by remember { mutableStateOf("") }
     var rulesEnabled by remember { mutableStateOf(store.loadRulesEnabled()) }
     var pendingDelete by remember { mutableStateOf<Int?>(null) }
+    /** 粘贴导入对话框。 */
+    var pasteOpen by remember { mutableStateOf(false) }
+    /** 导出为文本（整页覆盖在列表之上）。 */
+    var exporting by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     val names = remember(installed) { installed.associate { it.pkg to it.label } }
+    /** 应用名 → 包名，粘贴导入时用来把「网易云音乐」换算成包名。 */
+    val labels = remember(installed) { TextRules.labelsOf(installed.map { it.label to it.pkg }) }
 
     val isEditing = editing != null
-    LaunchedEffect(isEditing) { onEditingChange(isEditing) }
+    // 导出页也是整页：一起把底栏和加号收起来，否则它们会压在导出按钮上
+    LaunchedEffect(isEditing, exporting) { onEditingChange(isEditing || exporting) }
+
+    // 必须放在 LaunchedEffect 之后：就地 return，别把下面的列表也组合一遍
+    if (exporting) {
+        DispatchExportScreen(
+            rules = rules,
+            names = names,
+            onBack = { exporting = false },
+        )
+        return
+    }
 
     // 共用加号在 AppRoot：只认「计数变了」，页面重建时把当前值当基线，
     // 否则从别的 Tab 切回来会莫名其妙又进新建态。
@@ -214,45 +233,6 @@ fun DispatchScreen(
             val json = store.exportJson(store.load())
             val ok = withContext(Dispatchers.IO) { ScopeManager.publishConfig(context, json) }
             if (!ok) HintState.show("配置下发失败：LSPosed 未连接，且没有 root 权限")
-        }
-    }
-
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                val text = context.contentResolver.openInputStream(uri)
-                    ?.bufferedReader()?.use { it.readText() }
-                val list = text?.let { CloudRules.parse(it) } ?: emptyList()
-                if (list.isEmpty()) {
-                    HintState.show("文件里没有可用的规则")
-                } else {
-                    // 按本机安装情况自动开关：没装的应用导入后默认关闭
-                    val adjusted = RuleInstaller.adjust(context, list)
-                    commit((rules + adjusted).toMutableList())
-                    val off = adjusted.count { !it.enabled }
-                    HintState.show(
-                        if (off > 0) {
-                            "已导入 ${adjusted.size} 条，$off 条目标应用未安装，已关闭"
-                        } else {
-                            "已导入 ${adjusted.size} 条规则"
-                        },
-                    )
-                }
-            }.onFailure { HintState.show("导入失败：${it.message ?: it.javaClass.simpleName}") }
-        }
-    }
-
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                val text = CloudRules.encode(rules)
-                context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
-                HintState.show("已导出 ${rules.size} 条规则")
-            }.onFailure { HintState.show("导出失败：${it.message ?: it.javaClass.simpleName}") }
         }
     }
 
@@ -363,8 +343,8 @@ fun DispatchScreen(
             AppText("规则管理", fontSize = 18.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(10.dp))
             BasicComponent(
-                title = "从云端导入",
-                summary = "填入规则源地址，批量获取",
+                title = "从云端仓库恢复",
+                summary = "填入仓库地址，批量获取",
                 onClick = {
                     menuOpen = false
                     cloudOpen = true
@@ -372,20 +352,20 @@ fun DispatchScreen(
             )
             GroupDivider()
             BasicComponent(
-                title = "本地导入",
-                summary = "从文件读取规则 JSON",
+                title = "文本粘贴导入",
+                summary = "粘贴一段文本，单条多条都行",
                 onClick = {
                     menuOpen = false
-                    importLauncher.launch(arrayOf("application/json", "text/plain"))
+                    pasteOpen = true
                 },
             )
             GroupDivider()
             BasicComponent(
-                title = "本地导出",
-                summary = "把当前 ${rules.size} 条规则写入文件",
+                title = "导出为文本",
+                summary = "勾选要导出的规则，预览后复制或存文件",
                 onClick = {
                     menuOpen = false
-                    exportLauncher.launch("exlink-rules.json")
+                    exporting = true
                 },
             )
             Spacer(Modifier.height(10.dp))
@@ -399,17 +379,28 @@ fun DispatchScreen(
         CloudImportDialog(
             onDismiss = { cloudOpen = false },
             onImport = { imported ->
+                // 重复的覆盖、不重复的新增：以前是直接往后追加，同一份仓库拉两次就出现两条一样的规则
                 val adjusted = RuleInstaller.adjust(context, imported)
-                commit((rules + adjusted).toMutableList())
+                val result = RuleMerge.mergeDispatch(rules, adjusted)
+                commit(result.list)
                 cloudOpen = false
                 val off = adjusted.count { !it.enabled }
-                HintState.show(
-                    if (off > 0) {
-                        "已导入 ${adjusted.size} 条，$off 条目标应用未安装，已关闭"
-                    } else {
-                        "已导入 ${adjusted.size} 条规则"
-                    },
-                )
+                val tail = if (off > 0) "，$off 条目标应用未安装已关闭" else ""
+                HintState.show("新增 ${result.added} 条，覆盖 ${result.updated} 条$tail")
+            },
+        )
+    }
+
+    if (pasteOpen) {
+        DispatchPasteDialog(
+            rules = rules,
+            names = names,
+            labels = labels,
+            onDismiss = { pasteOpen = false },
+            onApply = { list, added, updated ->
+                commit(list.toMutableList())
+                pasteOpen = false
+                HintState.show("新增 $added 条，覆盖 $updated 条")
             },
         )
     }
@@ -1172,7 +1163,7 @@ private fun CloudImportDialog(
     }
 
     AppDialog(onDismiss) {
-        AppText("从云端导入", fontSize = 18.sp, fontWeight = FontWeight.Medium)
+        AppText("从云端仓库恢复", fontSize = 18.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(6.dp))
         AppText(
             "填入返回 JSON 的地址，支持裸数组、dispatch 或 rules 结构",
@@ -1230,7 +1221,7 @@ private fun CloudImportDialog(
 
 /** 页面级全宽主按钮：执行测试、保存规则都用它，和列表里的行式入口区分开。 */
 @Composable
-private fun PrimaryButton(
+internal fun PrimaryButton(
     text: String,
     modifier: Modifier = Modifier.fillMaxWidth(),
     enabled: Boolean = true,

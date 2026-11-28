@@ -39,6 +39,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import io.github.sol01st.nobrowser.core.DispatchRule
+import io.github.sol01st.nobrowser.core.RulesCodec
 import io.github.sol01st.nobrowser.core.TargetApp
 import io.github.sol01st.nobrowser.data.CloudBackupPrefs
 import io.github.sol01st.nobrowser.data.DavFile
@@ -102,6 +104,8 @@ fun BackupRecordsScreen(
 
     var pendingFull by remember { mutableStateOf<FullBackup.Snapshot?>(null) }
     var pendingApps by remember { mutableStateOf<List<TargetApp>?>(null) }
+    /** 规则文件里带的直达规则，和 [pendingApps] 一起进导入确认。 */
+    var pendingDispatch by remember { mutableStateOf<List<DispatchRule>>(emptyList()) }
     var pendingDelete by remember { mutableStateOf<RecordTarget?>(null) }
 
     val dav = remember { CloudBackupPrefs.load(context) }
@@ -146,12 +150,15 @@ fun BackupRecordsScreen(
             if (snap == null) toast("备份内容为空") else pendingFull = snap
             return
         }
-        val parsed = store.importJson(text)
-        if (parsed == null) {
+        // 旧格式规则文件里既有 list 也有 dispatch，两个都要读
+        val parsed = store.importJson(text).orEmpty()
+        val dispatch = RulesCodec.decodeDispatch(text)
+        if (parsed.isEmpty() && dispatch.isEmpty()) {
             toast("文件格式不正确")
             return
         }
         pendingApps = parsed
+        pendingDispatch = dispatch
     }
 
     fun applyFull(snap: FullBackup.Snapshot, groups: Set<RestoreGroup>) {
@@ -444,16 +451,21 @@ fun BackupRecordsScreen(
 
     pendingApps?.let { parsed ->
         SimpleDialog(
-            title = "恢复规则",
-            text = "这份文件只含规则，会用其中的 ${parsed.size} 个应用配置覆盖当前设置。",
-            confirmText = "恢复",
-            onDismiss = { pendingApps = null },
+            title = "导入规则",
+            text = "文件里有 ${parsed.size} 个应用规则、${pendingDispatch.size} 条直达规则；" +
+                "重复的覆盖，不重复的新增。",
+            confirmText = "导入",
+            onDismiss = {
+                pendingApps = null
+                pendingDispatch = emptyList()
+            },
             onConfirm = {
                 pendingApps = null
-                val applied = SnapshotApply.applyRules(store, parsed)
-                onApplied(applied)
-                lastResult = "已恢复 ${parsed.size} 个应用的规则"
-                toast("已恢复规则")
+                val applied = SnapshotApply.applyRules(store, parsed, pendingDispatch)
+                pendingDispatch = emptyList()
+                onApplied(applied.apps)
+                lastResult = "新增 ${applied.appAdded} 个应用、${applied.ruleAdded} 条直达规则"
+                toast("导入完成")
             },
         )
     }

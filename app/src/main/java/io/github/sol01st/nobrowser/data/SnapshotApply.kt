@@ -1,6 +1,8 @@
 package io.github.sol01st.nobrowser.data
 
 import android.content.Context
+import io.github.sol01st.nobrowser.core.DispatchRule
+import io.github.sol01st.nobrowser.core.RuleMerge
 import io.github.sol01st.nobrowser.core.TargetApp
 
 /**
@@ -27,10 +29,33 @@ object SnapshotApply {
         return store.load()
     }
 
-    /** 旧格式（只含规则）导入。 */
-    fun applyRules(store: RuleStore, parsed: List<TargetApp>): MutableList<TargetApp> {
-        store.save(parsed.toMutableList())
-        return parsed.toMutableList()
+    /** 旧格式（只含规则）导入的结果，用来给用户报「新增几条、覆盖几条」。 */
+    data class AppliedRules(
+        val apps: MutableList<TargetApp>,
+        val appAdded: Int,
+        val appUpdated: Int,
+        val ruleAdded: Int,
+        val ruleUpdated: Int,
+    )
+
+    /**
+     * 旧格式（只含规则）导入：重复的覆盖，不重复的新增。
+     *
+     * 老实现是 `store.save(parsed)` 整表替换，一份只有三条的规则文件会把用户配的三十条冲掉；
+     * 而且只解了 `list`，文件里的 `dispatch` 段直接被丢掉，导出的直达规则恢复不回来。
+     */
+    fun applyRules(
+        store: RuleStore,
+        parsedApps: List<TargetApp>,
+        parsedDispatch: List<DispatchRule> = emptyList(),
+    ): AppliedRules {
+        val apps = RuleMerge.mergeApps(store.load(), parsedApps)
+        val rules = RuleMerge.mergeDispatch(store.loadDispatch(), parsedDispatch)
+        // 顺序不能反：save() 内部用 loadDispatch() 组整份配置，
+        // 先 save 再 saveDispatch 会把刚合并的直达规则写回旧值。
+        store.saveDispatch(rules.list)
+        store.save(apps.list)
+        return AppliedRules(apps.list, apps.added, apps.updated, rules.added, rules.updated)
     }
 
     /** 让 Xposed 侧立刻看到新配置；阻塞，必须在 IO 线程调用。 */

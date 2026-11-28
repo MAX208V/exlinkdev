@@ -38,6 +38,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.sol01st.nobrowser.core.DispatchRule
 import io.github.sol01st.nobrowser.core.RulesCodec
 import io.github.sol01st.nobrowser.core.TargetApp
 import io.github.sol01st.nobrowser.data.AutoBackup
@@ -107,6 +108,8 @@ fun BackupScreen(
 
     var pendingFull by remember { mutableStateOf<FullBackup.Snapshot?>(null) }
     var pendingApps by remember { mutableStateOf<List<TargetApp>?>(null) }
+    /** 规则文件里带的直达规则，和 [pendingApps] 一起进导入确认。 */
+    var pendingDispatch by remember { mutableStateOf<List<DispatchRule>>(emptyList()) }
 
     fun reloadStates() {
         localFiles = store.backups()
@@ -121,8 +124,10 @@ fun BackupScreen(
             if (snap == null) toast("备份内容为空") else pendingFull = snap
             return
         }
-        val parsed = store.importJson(text)
-        if (parsed == null) {
+        // 旧格式规则文件里既有 list 也有 dispatch，两个都要读，否则导出的直达规则恢复不回来
+        val parsed = store.importJson(text).orEmpty()
+        val dispatch = RulesCodec.decodeDispatch(text)
+        if (parsed.isEmpty() && dispatch.isEmpty()) {
             toast("文件格式不正确")
             return
         }
@@ -130,6 +135,7 @@ fun BackupScreen(
             toast("该文件来自更新的版本，部分字段可能被忽略")
         }
         pendingApps = parsed
+        pendingDispatch = dispatch
     }
 
     fun createSnapshot() {
@@ -207,7 +213,13 @@ fun BackupScreen(
                     it.write(store.exportJson(apps).toByteArray())
                 } ?: error("no stream")
             }.isSuccess
-            toast(if (ok) "已导出 ${apps.size} 个应用的规则" else "导出失败")
+            toast(
+                if (ok) {
+                    "已导出 ${apps.size} 个应用的规则 + ${store.loadDispatch().size} 条直达规则"
+                } else {
+                    "导出失败"
+                },
+            )
         }
     }
 
@@ -434,7 +446,7 @@ fun BackupScreen(
                 GroupCard {
                     BasicComponent(
                         title = "导出规则",
-                        summary = "只含规则，适合发给别人",
+                        summary = "接管应用规则 + 直达规则，适合发给别人",
                         onClick = { exportRulesLauncher.launch("exlink-rules.json") },
                     )
                     GroupDivider()
@@ -525,15 +537,23 @@ fun BackupScreen(
     pendingApps?.let { parsed ->
         SimpleDialog(
             title = "导入规则",
-            text = "文件里有 ${parsed.size} 个应用规则，会覆盖当前 ${apps.size} 个应用的配置。",
-            confirmText = "覆盖导入",
-            onDismiss = { pendingApps = null },
+            text = "文件里有 ${parsed.size} 个应用规则、${pendingDispatch.size} 条直达规则；" +
+                "重复的覆盖，不重复的新增。",
+            confirmText = "导入",
+            onDismiss = {
+                pendingApps = null
+                pendingDispatch = emptyList()
+            },
             onConfirm = {
                 pendingApps = null
-                val applied = SnapshotApply.applyRules(store, parsed)
-                onRestore(applied)
+                val applied = SnapshotApply.applyRules(store, parsed, pendingDispatch)
+                pendingDispatch = emptyList()
+                onRestore(applied.apps)
                 reloadStates()
-                toast("已导入 ${parsed.size} 个应用的规则")
+                toast(
+                    "新增 ${applied.appAdded} 个应用、${applied.ruleAdded} 条直达规则，" +
+                        "覆盖 ${applied.appUpdated + applied.ruleUpdated} 条",
+                )
             },
         )
     }

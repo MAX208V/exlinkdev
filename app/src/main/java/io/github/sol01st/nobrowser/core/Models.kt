@@ -429,6 +429,27 @@ object RulesCodec {
         return out
     }
 
+    /**
+     * 宽松解析一段规则文本：完整配置、裸数组，或者**单条**规则对象都行。
+     *
+     * 粘贴导入时用户手上往往只有 `{"name":…,"target":…}` 这么一条，没有 `{"dispatch":[…]}` 外壳；
+     * 文件导入则三种形态都可能出现。统一收口在这里，云端导入、粘贴导入、备份恢复都走它。
+     */
+    fun parseLoose(text: String?): MutableList<DispatchRule> {
+        val body = text?.trim()?.removePrefix("\uFEFF")?.trim() ?: return mutableListOf()
+        if (body.isEmpty()) return mutableListOf()
+        if (body.startsWith("[")) return decodeDispatch("{\"dispatch\":$body}")
+        if (!body.startsWith("{")) return mutableListOf()
+        val obj = runCatching { JSONObject(body) }.getOrNull() ?: return mutableListOf()
+        obj.optJSONArray("dispatch")?.let { return decodeDispatch(body) }
+        obj.optJSONArray("rules")?.let { return decodeDispatch("{\"dispatch\":$it}") }
+        // 单条规则：有 target 或 match 就当一条，套上外壳再走统一解码
+        if (obj.optString("target").isNotBlank() || obj.has("match")) {
+            return decodeDispatch("{\"dispatch\":[$body]}")
+        }
+        return mutableListOf()
+    }
+
     /** 判断导入文件是否来自更新的版本（仅用于提示）。 */
     fun schemaVersionOf(json: String?): Int {
         if (json.isNullOrBlank()) return 0
