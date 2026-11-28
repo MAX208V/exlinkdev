@@ -81,4 +81,45 @@ object UiPrefs {
             .putInt(KEY_BUBBLE_Y, y)
             .commit()
     }
+
+    private const val KEY_SORT_PRECISION = "dispatch_sort_precision"
+    private const val KEY_SORT_ENABLED = "dispatch_sort_enabled"
+    private const val KEY_SORT_NAME = "dispatch_sort_name"
+
+    /**
+     * 规则页「整理」用的排序维度。
+     *
+     * 记下来不只是为了弹窗回显：新增规则要按同一套顺序插到它该在的位置，
+     * 否则整理成拼音序之后再加一条，它又跑到第一行去了。
+     *
+     * 默认只开「按名称」：列表天然是整齐的拼音序，新加的规则也自动落到
+     * 拼音对应的位置，不需要用户先手动整理一次。
+     */
+    fun dispatchSort(context: Context): DispatchSort {
+        val sp = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        return DispatchSort(
+            precision = sp.getBoolean(KEY_SORT_PRECISION, false),
+            enabled = sp.getBoolean(KEY_SORT_ENABLED, false),
+            name = sp.getBoolean(KEY_SORT_NAME, true),
+        )
+    }
+
+    fun setDispatchSort(context: Context, sort: DispatchSort) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SORT_PRECISION, sort.precision)
+            .putBoolean(KEY_SORT_ENABLED, sort.enabled)
+            .putBoolean(KEY_SORT_NAME, sort.name)
+            .commit()
+    }
+}
+
+/** 规则页整理用过的排序维度，见 [UiPrefs.dispatchSort]。 */
+data class DispatchSort(
+    val precision: Boolean,
+    val enabled: Boolean,
+    val name: Boolean,
+) {
+    /** 一个维度都没有时无法比较，新增规则只能插在最前面。 */
+    val empty: Boolean get() = !precision && !enabled && !name
 }

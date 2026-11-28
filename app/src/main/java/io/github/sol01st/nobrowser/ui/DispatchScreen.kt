@@ -103,6 +103,8 @@ import io.github.sol01st.nobrowser.data.officialUrl
 import io.github.sol01st.nobrowser.data.RuleInstaller
 import io.github.sol01st.nobrowser.data.InstalledApps
 import io.github.sol01st.nobrowser.data.RuleStore
+import io.github.sol01st.nobrowser.data.DispatchSort
+import io.github.sol01st.nobrowser.data.UiPrefs
 import io.github.sol01st.nobrowser.data.ScopeManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -179,6 +181,32 @@ private fun precisionLabel(rule: DispatchRule): String = when (precisionOf(rule)
     3 -> "正则"
     2 -> "域名"
     else -> "泛匹配"
+}
+
+/**
+ * 规则排序比较器。
+ *
+ * 整理和「新增规则插入位置」共用同一个：两处各写一份比较逻辑迟早会漂移，
+ * 表现就是列表按拼音排着，新加的那条却按另一套规矩钻到中间。
+ */
+private fun dispatchComparator(
+    sort: DispatchSort,
+    names: Map<String, String>,
+): Comparator<DispatchRule> {
+    val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
+    return Comparator { a, b ->
+        var r = 0
+        if (sort.precision) r = precisionOf(b) - precisionOf(a)
+        if (r == 0 && sort.enabled) {
+            r = if (a.enabled == b.enabled) 0 else if (a.enabled) -1 else 1
+        }
+        if (r == 0 && sort.name) {
+            val na = a.name.ifBlank { names[a.target] ?: a.target }
+            val nb = b.name.ifBlank { names[b.target] ?: b.target }
+            r = collator.compare(na, nb)
+        }
+        r
+    }
 }
 
 private fun actionDescription(action: String): String = when (action) {
@@ -261,9 +289,6 @@ fun DispatchScreen(
     var deleteOpen by remember { mutableStateOf(false) }
     /** 整理弹窗，以及三个可叠加的排序维度。 */
     var sortOpen by remember { mutableStateOf(false) }
-    var sortPrecision by remember { mutableStateOf(true) }
-    var sortEnabled by remember { mutableStateOf(false) }
-    var sortName by remember { mutableStateOf(false) }
     /** 拖动排序期间的临时顺序；null 表示没在拖，此时显示 rules 本身。 */
     var dragOrder by remember { mutableStateOf<List<DispatchRule>?>(null) }
     /** 正在拖的那一行：用 target+match 当稳定 key，换位时这块组合状态才不会丢。 */
@@ -281,6 +306,12 @@ fun DispatchScreen(
     /** 下拉刷新中。 */
     var refreshing by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    /**
+     * 整理维度。弹窗回显、整理本身、新增规则找插入位置都用这一份：
+     * 三处各存一套布尔值迟早会漂移。
+     * 默认只开「按名称」，所以新加的规则默认按拼音落到它该在的位置。
+     */
+    var sortPrefs by remember { mutableStateOf(UiPrefs.dispatchSort(context)) }
 
     val names = remember(installed) { installed.associate { it.pkg to it.label } }
     /** 应用名 → 包名，粘贴导入时用来把「网易云音乐」换算成包名。 */
@@ -367,20 +398,8 @@ fun DispatchScreen(
 
     /** 整理：按勾选的维度依次比较，稳定排序，结果直接落盘并下发。 */
     fun applySort() {
-        val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
-        val sorted = rules.sortedWith { a, b ->
-            var r = 0
-            if (sortPrecision) r = precisionOf(b) - precisionOf(a)
-            if (r == 0 && sortEnabled) {
-                r = if (a.enabled == b.enabled) 0 else if (a.enabled) -1 else 1
-            }
-            if (r == 0 && sortName) {
-                val na = a.name.ifBlank { names[a.target] ?: a.target }
-                val nb = b.name.ifBlank { names[b.target] ?: b.target }
-                r = collator.compare(na, nb)
-            }
-            r
-        }
+        UiPrefs.setDispatchSort(context, sortPrefs)
+        val sorted = rules.sortedWith(dispatchComparator(sortPrefs, names))
         if (sorted.map { ruleKey(it) } == rules.map { ruleKey(it) }) {
             sortOpen = false
             exitSelect()
@@ -391,6 +410,20 @@ fun DispatchScreen(
         sortOpen = false
         exitSelect()
         HintState.show("已整理，顺序即匹配优先级")
+    }
+
+    /**
+     * 新规则插到哪。
+     *
+     * 用整理用的同一套比较器，找第一个「排在它后面」的位置插进去——
+     * 整理成什么顺序，新加的就落到那个顺序里，而不是固定插在最前面。
+     * 三个维度都没开（理论上整理时会被拦住）才退回插最前。
+     */
+    fun insertPosition(list: List<DispatchRule>, rule: DispatchRule): Int {
+        if (sortPrefs.empty) return 0
+        val cmp = dispatchComparator(sortPrefs, names)
+        val at = list.indexOfFirst { cmp.compare(rule, it) < 0 }
+        return if (at < 0) list.size else at
     }
 
     // 选择模式下侧滑/返回键先退选择，不直接退出应用
@@ -462,11 +495,18 @@ fun DispatchScreen(
                         template = raw.template.trim(),
                         extract = raw.extract.trim(),
                     )
-                    // 新规则插到最前面：规则一多，最后加的那条要往下翻才能看到
-                    if (index in list.indices) list[index] = saved else list.add(0, saved)
+                    // 整理过就插到它该在的位置；没整理过沿用「插最前」，加完立刻能看到
+                    var placedAt: Int? = index
+                    if (index in list.indices) {
+                        list[index] = saved
+                    } else {
+                        val at = insertPosition(list, saved)
+                        placedAt = at
+                        list.add(at, saved)
+                    }
                     commit(list)
-                    // 新增保存后转为编辑态：用户可能还要继续改，不退回列表；索引跟着置顶后变 0
-                    if (index < 0) editing = 0
+                    // 新增保存后转为编辑态：用户可能还要继续改，不退回列表
+                    if (index < 0) editing = placedAt ?: 0
                     HintState.show("已保存")
                 },
             )
@@ -510,22 +550,22 @@ fun DispatchScreen(
             SortOptionRow(
                 title = "按匹配精度",
                 summary = "具体子域排在主域名、正则之前",
-                checked = sortPrecision,
-                onCheckedChange = { sortPrecision = it },
+                checked = sortPrefs.precision,
+                onCheckedChange = { sortPrefs = sortPrefs.copy(precision = it) },
             )
             GroupDivider()
             SortOptionRow(
                 title = "已启用在前",
                 summary = "开启的规则置顶，关闭的沉底",
-                checked = sortEnabled,
-                onCheckedChange = { sortEnabled = it },
+                checked = sortPrefs.enabled,
+                onCheckedChange = { sortPrefs = sortPrefs.copy(enabled = it) },
             )
             GroupDivider()
             SortOptionRow(
                 title = "按名称 (A-Z)",
                 summary = "按规则名称拼音或字母顺序",
-                checked = sortName,
-                onCheckedChange = { sortName = it },
+                checked = sortPrefs.name,
+                onCheckedChange = { sortPrefs = sortPrefs.copy(name = it) },
             )
             Spacer(Modifier.height(12.dp))
             DialogActions {
@@ -534,7 +574,7 @@ fun DispatchScreen(
                     "应用排序",
                     primary = true,
                     onClick = {
-                        if (!sortPrecision && !sortEnabled && !sortName) {
+                        if (!sortPrefs.precision && !sortPrefs.enabled && !sortPrefs.name) {
                             HintState.show("先勾一个排序方式")
                         } else {
                             applySort()
