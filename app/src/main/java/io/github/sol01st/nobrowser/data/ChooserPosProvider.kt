@@ -7,6 +7,8 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import io.github.sol01st.nobrowser.core.Constants
+import io.github.sol01st.nobrowser.core.DispatchRule
+import io.github.sol01st.nobrowser.core.UrlUtil
 import io.github.sol01st.nobrowser.data.notice.NoticePresenter
 
 /**
@@ -27,6 +29,10 @@ class ChooserPosProvider : ContentProvider() {
     /** 气泡弹窗的全局去重：多个触发源可能同时到达，这里只放行第一次。 */
     private var lastShowUrl: String = ""
     private var lastShowAt: Long = 0L
+
+    /** 复制触发的去重（应用通道和系统通道可能同时上报同一段文本）。 */
+    private var lastOfferText: String = ""
+    private var lastOfferAt: Long = 0L
 
     override fun onCreate(): Boolean = true
 
@@ -102,6 +108,15 @@ class ChooserPosProvider : ContentProvider() {
                 Bundle().apply { putBoolean(KEY_OK, true) }
             }
 
+            // 复制触发：Xposed 侧只把剪贴板文本报上来，规则判断全部放在 app 进程。
+            // system_server 里可能读不到模块配置（provider 冷启动、被冻结都会失败），
+            // 判断留在这里才能保证「只要文本报到了，就按规则处理」。
+            METHOD_OFFER -> {
+                val text = extras?.getString("text") ?: arg
+                val ok = !text.isNullOrBlank() && offerClipboard(ctx, text)
+                Bundle().apply { putBoolean(KEY_OK, ok) }
+            }
+
             METHOD_SHOW -> {
                 // 诊断用：`content call --arg "url|pkg"` 也能触发，省去 --extra 里冒号转义的麻烦
                 val url = extras?.getString("url") ?: arg?.substringBefore('|')?.takeIf { it.isNotBlank() }
@@ -145,6 +160,30 @@ class ChooserPosProvider : ContentProvider() {
     private fun logFile(ctx: android.content.Context) = java.io.File(ctx.filesDir, "hook.log")
 
     /** 追加一行日志；超过 256 KB 时只留后半截，避免无限增长。 */
+    /**
+     * 复制触发的完整判定：总开关 → 命中规则 / 像不像链接 → 弹气泡 + 通知。
+     *
+     * 放在 app 进程是因为这里能直接读 SharedPreferences，不需要跨进程问配置。
+     */
+    private fun offerClipboard(ctx: Context, text: String): Boolean {
+        val now = System.currentTimeMillis()
+        if (text == lastOfferText && now - lastOfferAt < OFFER_DEDUP_MS) return false
+        lastOfferText = text
+        lastOfferAt = now
+
+        val store = RuleStore(ctx)
+        // 规则总开关关闭 = 复制后什么都不弹（气泡 / 标准 / 实时 / 超级岛一起）
+        if (!store.loadRulesEnabled()) return false
+        val rule = UrlUtil.matchDispatch(text, store.loadDispatch(), DispatchRule.FROM_COPY)
+        // 没命中规则时只放行「像链接」的文本：纯数字、验证码、邮箱不打扰
+        if (rule == null && !UrlUtil.looksLikeLink(text)) return false
+        val pkg = rule?.target.orEmpty()
+        val ok = BubbleOverlayService.show(ctx, pkg, text)
+        // 气泡和通知并存：通知失败不影响气泡，反过来也一样
+        NoticePresenter.push(ctx, pkg, text)
+        return ok
+    }
+
     private fun appendLog(ctx: android.content.Context, line: String): Boolean = runCatching {
         val f = logFile(ctx)
         if (f.length() > LOG_MAX_BYTES) {
@@ -203,6 +242,7 @@ class ChooserPosProvider : ContentProvider() {
         const val METHOD_GET_BUBBLE = "get_bubble"
         const val METHOD_SET_BUBBLE = "set_bubble"
         const val METHOD_SHOW = "show"
+        const val METHOD_OFFER = "offer"
         const val METHOD_HIDE = "hide"
         const val METHOD_CHANNEL_GET = "channel_get"
         const val METHOD_CHANNEL_SET = "channel_set"
@@ -220,6 +260,7 @@ class ChooserPosProvider : ContentProvider() {
 
         /** 同一链接 1.5 秒内只弹一次气泡。 */
         private const val SHOW_DEDUP_MS = 1500L
+        private const val OFFER_DEDUP_MS = 1500L
 
         private const val LOG_MAX_BYTES = 256L * 1024
         private const val LOG_KEEP_LINES = 2000

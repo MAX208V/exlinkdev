@@ -297,15 +297,29 @@ object CopyDirectHook {
         if (text == lastClipText && now - lastClipAt < 2000) return
         lastClipText = text
         lastClipAt = now
-        val settings = loadSettings(module)
-        // 规则总开关关闭 = 复制后什么都不弹（这也是唯一的气泡开关）
-        if (!settings.rulesEnabled) return
-        // 没命中规则也弹：交给「默认浏览器」那一条，用户复制完总能看到去处
-        // ——但要先过滤：只有「像链接」的文本才弹，纯数字、纯文字、验证码、邮箱都不打扰。
-        // 命中文本类规则（比如地址）时照样弹，那是用户自己配的。
-        val rule = UrlUtil.matchDispatch(text, settings.rules, DispatchRule.FROM_COPY)
-        if (rule == null && !UrlUtil.looksLikeLink(text)) return
-        showBubble(module, rule?.target.orEmpty(), text)
+        // 规则判断全部交给 app 进程：system_server 里读模块配置经常失败（provider 冷启动、
+        // 应用被冻结），这里只负责把「剪贴板变了」这件事上报，弹不弹、弹谁由 app 自己算。
+        offerClipboard(module, text)
+    }
+
+    /** 把剪贴板文本交给 app 进程判定；一次 IPC，不读配置。 */
+    private fun offerClipboard(module: XposedModule, text: String) {
+        val app = anyContext() ?: return
+        runCatching {
+            val extras = Bundle().apply { putString("text", text) }
+            val identity = Binder.clearCallingIdentity()
+            try {
+                app.contentResolver.call(
+                    Uri.parse("content://" + Constants.CHOOSER_POS_AUTHORITY + "/offer"),
+                    "offer",
+                    null,
+                    extras,
+                )
+                module.log(Log.INFO, TAG, "offer -> ${text.take(80)}")
+            } finally {
+                Binder.restoreCallingIdentity(identity)
+            }
+        }.onFailure { module.log(Log.WARN, TAG, "offer failed: $it") }
     }
 
     private fun showBubble(module: XposedModule, pkg: String, url: String) {
