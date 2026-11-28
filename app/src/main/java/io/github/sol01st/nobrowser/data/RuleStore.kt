@@ -287,14 +287,28 @@ class RuleStore(context: Context) {
         return runCatching { TargetApp.fromJson(org.json.JSONObject(raw)) }.getOrNull()
     }
 
-    fun backup(list: List<TargetApp>): File {
+    /**
+     * 立即备份：写全量配置快照（规则 + 全部分发规则 + 各开关 + 主题 / 通知 / 界面偏好）。
+     *
+     * 5.0.5 之前这里只写 [exportJson]，丢掉了所有设置项；现在统一走 [FullBackup]。
+     */
+    fun backup(): File {
         backupDir.mkdirs()
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val file = File(backupDir, "rules_$stamp.json")
-        file.writeText(exportJson(list))
+        val file = File(backupDir, FullBackup.fileName())
+        file.writeText(FullBackup.encode(app))
         // 只保留最近 MAX_BACKUPS 份，旧的自动删掉，避免无限堆积
         backups().drop(MAX_BACKUPS).forEach { runCatching { it.delete() } }
         return file
+    }
+
+    /**
+     * 恢复完全量快照后调用：把「内置规则版本」钉成当前值。
+     *
+     * 不这么做的话，从旧备份恢复（rulesVersion 落后）后进程一重启就会触发内置规则升级，
+     * 把用户刚恢复的规则又刷回默认 —— 表现为「恢复完还是默认规则」。
+     */
+    fun pinRulesVersion() {
+        sp.edit().putInt(KEY_RULES_VERSION, RULES_VERSION).commit()
     }
 
     /** 删除单份备份（选择页长按用）。 */
@@ -311,8 +325,8 @@ class RuleStore(context: Context) {
             ?.maxByOrNull { it.lastModified() }
 
     companion object {
-        /** 备份保留份数上限。 */
-        const val MAX_BACKUPS = 5
+        /** 备份保留份数上限（每份约 20 KB，10 份也就 200 KB，给连点留点余量）。 */
+        const val MAX_BACKUPS = 10
 
         /** 内置规则版本：改动 DefaultRules 后加一，老用户下次启动会自动刷新内置规则。 */
         private const val RULES_VERSION = 11

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 本地快照 -->
+    <files-path name="backups" path="backups/" />
+    <!-- 从云端下载下来待分享的临时文件 -->
+    <cache-path name="share" path="share/" />
+</paths>

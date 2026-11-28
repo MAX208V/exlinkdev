@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.TargetApp
+import io.github.sol01st.nobrowser.data.AutoBackup
 import io.github.sol01st.nobrowser.data.InstalledApps
 import io.github.sol01st.nobrowser.data.FrameworkInfo
 import io.github.sol01st.nobrowser.data.ModuleState
@@ -99,6 +100,7 @@ private fun Route.saveKey(): String = when (this) {
     Route.About -> "about"
     Route.Logs -> "logs"
     Route.Backup -> "backup"
+    Route.BackupRecords -> "backupRecords"
     Route.Notice -> "notice"
     is Route.Edit -> "edit:" + pkg
 }
@@ -112,8 +114,11 @@ sealed interface Route {
     /** 模块日志页：只读展示 HookEngine 的判定日志。 */
     data object Logs : Route
 
-    /** 备份与恢复页：导出 / 导入 / 立即备份 / 从备份恢复。 */
+    /** 备份与恢复页：创建快照 / 打开记录 / 云端配置 / 导入导出。 */
     data object Backup : Route
+
+    /** 快照记录页：本地与云端列表，恢复 / 分享 / 删除。 */
+    data object BackupRecords : Route
 
     /** 通知设置页：样式 / 自动清除 / 超级岛 / 常驻通知。 */
     data object Notice : Route
@@ -209,6 +214,12 @@ fun AppRoot() {
         moduleEnabled = if (!info.connected) null else info.runningTargets > 0
         frameworkLine = frameworkLineOf(info)
         installedLoaded = true
+        // 闹钟在重启后会丢，每次进应用补挂一次（周期与开关在 AutoBackup 里读）；
+        // 顺手看看有没有「已经到点但没跑成」的那一轮，补做一次。
+        withContext(Dispatchers.IO) {
+            AutoBackup.schedule(context)
+            AutoBackup.runIfDue(context)
+        }
         // 内置规则刚升级过：重发配置文件，注入侧（微信等）才会读到新的规则与白名单
         if (store.consumeMigration()) {
             val json = store.exportJson(store.load())
@@ -247,6 +258,32 @@ fun AppRoot() {
             val ok = withContext(Dispatchers.IO) { ScopeManager.publishConfig(context, json) }
             if (!ok) {
                 HintState.show("配置下发失败：LSPosed 未连接，且没有 root 权限")
+            }
+        }
+    }
+
+    /**
+     * 恢复配置之后统一收尾：写回状态、把作用域同步成新配置、通知 Xposed 侧。
+     *
+     * 作用域只同步「本模块管理的那批已安装应用」：syncAll 是「多退少补」，
+     * 直接把目标列表丢进去会把用户手动勾的系统框架 / 系统界面作用域删掉，
+     * 复制直达的 A 通道（system_server 侧）随之静默失效。
+     */
+    fun applyRestored(restored: List<TargetApp>) {
+        persist(restored)
+        scope.launch {
+            val installedPkgs = installed.map { it.pkg }.toHashSet()
+            withContext(Dispatchers.IO) {
+                val current = ScopeManager.readScope()
+                val wanted = restored
+                    .filter { it.enabled && it.packageName in installedPkgs }
+                    .map { it.packageName }
+                if (current == null) {
+                    ScopeManager.syncAll(wanted)
+                } else {
+                    val managed = current.filter { it in installedPkgs }.toSet()
+                    ScopeManager.syncAll((current - managed) + wanted)
+                }
             }
         }
     }
@@ -581,18 +618,14 @@ fun AppRoot() {
                         apps = apps,
                         store = store,
                         onBack = { route = Route.Root },
-                        onRestore = { restored ->
-                            persist(restored)
-                            scope.launch {
-                                val installedPkgs = installed.map { it.pkg }.toHashSet()
-                                withContext(Dispatchers.IO) {
-                                    ScopeManager.syncAll(
-                                        restored.filter { it.enabled && it.packageName in installedPkgs }
-                                            .map { it.packageName },
-                                    )
-                                }
-                            }
-                        },
+                        onOpenRecords = { route = Route.BackupRecords },
+                        onRestore = { restored -> applyRestored(restored) },
+                    )
+
+                    is Route.BackupRecords -> BackupRecordsScreen(
+                        store = store,
+                        onBack = { route = Route.Backup },
+                        onApplied = { restored -> applyRestored(restored) },
                     )
 
                 }

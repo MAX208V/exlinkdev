@@ -53,7 +53,8 @@ fun SettingsScreen(
     // 桌面图标开关的当前状态直接从 PackageManager 读，不额外存 pref，避免和系统不同步
     var launcherVisible by remember { mutableStateOf(LauncherIconManager.isVisible(context)) }
     var hideRecents by remember { mutableStateOf(UiPrefs.hideRecents(context)) }
-    val backupCount = remember { store.backups().size }
+    // 每次都读一遍：从备份页回来时数字要跟着变（目录里最多 10 个文件，开销可以忽略）
+    val backupCount = store.backups().size
 
     // 和首页一致：官方 TopAppBar + MiuixScrollBehavior，大标题上滑折叠成中间小标题
     // state 由 AppRoot 持有，进出二级页返回时折叠比例跟着列表位置一起恢复
@@ -179,9 +180,9 @@ fun SettingsScreen(
                     BasicComponent(
                         title = "备份与恢复",
                         summary = if (backupCount == 0) {
-                            "导出 / 导入规则文件、立即备份"
+                            "本地备份、云端 WebDAV、导入导出"
                         } else {
-                            "导出 / 导入规则文件 · 已有 $backupCount 份备份"
+                            "本地 $backupCount 份 · 云端 WebDAV · 导入导出"
                         },
                         endActions = { NxbArrow() },
                         onClick = onOpenBackup,

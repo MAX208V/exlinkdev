@@ -625,11 +625,18 @@ fun CompactConfirmDialog(
     }
 }
 
+/**
+ * 单栏说明 + 按钮。
+ *
+ * [cancelText] 不为空时是「取消 / 确认」双按钮：给删除、清空这类不可撤销的操作用，
+ * 单按钮的提示框误点一下就直接执行了，没有退路。
+ */
 @Composable
 fun SimpleDialog(
     title: String,
     text: String,
     confirmText: String = "知道了",
+    cancelText: String? = null,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit = onDismiss,
 ) {
@@ -647,7 +654,11 @@ fun SimpleDialog(
         }
         Spacer(Modifier.height(16.dp))
         DialogActions {
-            DialogAction(confirmText, primary = true, onClick = onConfirm)
+            if (cancelText != null) {
+                DialogAction(cancelText, onClick = onDismiss)
+            }
+            // 有取消时确认走普通样式：破坏性操作不该是最醒目的那个蓝按钮
+            DialogAction(confirmText, primary = cancelText == null, onClick = onConfirm)
         }
     }
 }

@@ -9,6 +9,9 @@
     <!-- 检查更新 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 自动备份前判断是不是 Wi-Fi（「仅 Wi-Fi 上传」开关） -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
     <!-- 保活策略：把本应用加进电池优化白名单（开关跳系统页授权）。
          位置值的唯一权威副本在模块进程里，被 force-stop 后宿主连 provider 的
          authority 都查不到，各应用就各记各的位置了。 -->
@@ -79,6 +82,26 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+
+        <!-- 分享快照文件给其它应用：只读授权，只暴露 files/backups 与 cache/share 两个目录 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/exlink_file_paths" />
+        </provider>
+
+        <!-- 自动备份闹钟的落点：不导出，只接本应用 PendingIntent 发的广播 -->
+        <receiver
+            android:name=".data.AutoBackupReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="io.github.sol01st.nobrowser.AUTO_BACKUP" />
+            </intent-filter>
+        </receiver>
 
 
         <meta-data
