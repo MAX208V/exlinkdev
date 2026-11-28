@@ -140,10 +140,7 @@ fun AboutScreen(onBack: () -> Unit) {
                     BasicComponent(title = "设备型号", summary = Build.MODEL)
                     GroupDivider()
                     BasicComponent(title = "Android 版本", summary = androidLine)
-                }
-            }
-            item {
-                GroupCard {
+                    GroupDivider()
                     BasicComponent(title = "框架服务", summary = frameworkLine)
                 }
             }

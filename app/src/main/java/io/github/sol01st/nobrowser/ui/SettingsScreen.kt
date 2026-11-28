@@ -160,19 +160,6 @@ fun SettingsScreen(
                 }
             }
 
-            // ===== 日志 =====
-            item { SmallTitle("日志") }
-            item {
-                GroupCard {
-                    BasicComponent(
-                        title = "模块日志",
-                        summary = "查看每次跳转的拦截 / 放行原因",
-                        endActions = { NxbArrow() },
-                        onClick = onOpenLogs,
-                    )
-                }
-            }
-
             // ===== 备份与恢复 =====
             item { SmallTitle("数据") }
             item {
@@ -186,6 +173,19 @@ fun SettingsScreen(
                         },
                         endActions = { NxbArrow() },
                         onClick = onOpenBackup,
+                    )
+                }
+            }
+
+            // ===== 日志 =====
+            item { SmallTitle("日志") }
+            item {
+                GroupCard {
+                    BasicComponent(
+                        title = "模块日志",
+                        summary = "查看每次跳转的拦截 / 放行原因",
+                        endActions = { NxbArrow() },
+                        onClick = onOpenLogs,
                     )
                 }
             }
