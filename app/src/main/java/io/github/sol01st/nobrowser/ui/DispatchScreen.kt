@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.DispatchRule
+import io.github.sol01st.nobrowser.core.OpenIntent
 import io.github.sol01st.nobrowser.core.RuleMerge
 import io.github.sol01st.nobrowser.core.TextRules
 import io.github.sol01st.nobrowser.core.UrlUtil
@@ -1343,7 +1344,12 @@ private fun CompactRuleRow(
     }
 }
 
-/** 全局测试：输入一条链接，看它会被哪条规则接走，不真正启动应用。 */
+/**
+ * 全局测试：输入一条链接，看它会被哪条规则接走；命中后直接给出可跳转的按钮。
+ *
+ * 跳转复用 [OpenIntent]（通知用的那套翻译），所以这里点「打开 xx」进去的效果
+ * 与实际点链接、点气泡完全一致；目标没装或系统不收这条链接时一律回退浏览器。
+ */
 @Composable
 private fun TestDialog(
     rules: List<DispatchRule>,
@@ -1351,14 +1357,95 @@ private fun TestDialog(
     rulesEnabled: Boolean = true,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     var input by remember { mutableStateOf("") }
     var result by remember { mutableStateOf<String?>(null) }
+    /** 命中的规则；为 null 表示还没有可跳转的目标（未测、未命中或总开关关闭）。 */
+    var hit by remember { mutableStateOf<DispatchRule?>(null) }
+    var hitUrl by remember { mutableStateOf("") }
+    var hitInstalled by remember { mutableStateOf(false) }
+
+    fun clearHit() {
+        result = null
+        hit = null
+        hitUrl = ""
+        hitInstalled = false
+    }
+
+    /**
+     * 真正跳转。测试弹窗挂在 Activity 上，属于前台可见窗口，
+     * 普通 startActivity 就能起来，不需要 root 或跳板。
+     */
+    fun launch(rule: DispatchRule?, url: String) {
+        val intent = OpenIntent.build(context, url, rule)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }.onFailure {
+            // 目标不收这条链接（没做 App Links 验证 / 没装）时退回浏览器，保证点了有反应
+            val webOk = runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+            if (webOk.isFailure) {
+                android.widget.Toast.makeText(
+                    context,
+                    "启动失败 " + it.javaClass.simpleName,
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    fun runTest() {
+        val raw = input.trim()
+        clearHit()
+        result = when {
+            raw.isEmpty() -> "先输入链接或一段文本"
+            !rulesEnabled -> "规则总开关已关闭，实际不会命中任何规则"
+            rules.isEmpty() -> "当前没有启用中的规则，将交由系统浏览器打开"
+            else -> {
+                // 一次「测试」要把两条触发链路都走一遍：先按点击匹配，没中再按复制匹配。
+                // 只按点击试的话，source=copy 的规则（现在规则表里绝大多数都是）永远显示未命中。
+                val rule = UrlUtil.matchDispatch(raw, rules, DispatchRule.FROM_CLICK)
+                    ?: UrlUtil.matchDispatch(raw, rules, DispatchRule.FROM_COPY)
+                if (rule == null) {
+                    "未命中：该链接将交由系统浏览器打开"
+                } else {
+                    val label = names[rule.target] ?: rule.target
+                    // 发送动作要的是原文，其它动作（view / scheme / copy）以模板展开结果为准
+                    val opened = if (rule.action == DispatchRule.OPEN_SEND) {
+                        UrlUtil.findUri(raw) ?: raw
+                    } else {
+                        UrlUtil.expandDispatch(raw, rule).ifBlank { UrlUtil.findUri(raw) ?: raw }
+                    }
+                    val installed = runCatching {
+                        context.packageManager.getApplicationInfo(rule.target, 0)
+                    }.isSuccess
+                    hit = rule
+                    hitUrl = opened
+                    hitInstalled = installed
+                    val via = when (rule.source) {
+                        DispatchRule.FROM_CLICK -> "点击触发"
+                        DispatchRule.FROM_COPY -> "复制触发"
+                        else -> "点击或复制"
+                    }
+                    buildString {
+                        append("命中（").append(via).append("）→ ")
+                        append(actionLabel(rule.action)).append("｜").append(label)
+                        append("\n最终链接：").append(opened)
+                        if (!installed) append("\n目标应用未安装，实际会改用浏览器打开")
+                    }
+                }
+            }
+        }
+    }
 
     AppDialog(onDismiss) {
         AppText("测试规则", fontSize = 18.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(6.dp))
         AppText(
-            "按当前启用中的规则判断去向，不会真正启动应用",
+            "按当前启用中的规则判断去向，命中后可跳转测试",
             fontSize = 12.sp,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
@@ -1367,7 +1454,7 @@ private fun TestDialog(
             value = input,
             onValueChange = {
                 input = it
-                result = null
+                clearHit()
             },
             label = "输入链接或复制内容",
             useLabelAsPlaceholder = true,
@@ -1380,34 +1467,25 @@ private fun TestDialog(
             fontSize = 13.sp,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
+        // 命中之后才出现的跳转按钮：占满一行，比和「关闭／执行测试」挤在一行更好点
+        val hitRule = hit
+        if (hitRule != null) {
+            Spacer(Modifier.height(10.dp))
+            DialogAction(
+                text = if (hitInstalled) {
+                    "打开 " + (names[hitRule.target] ?: hitRule.target)
+                } else {
+                    "用浏览器打开"
+                },
+                primary = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { launch(if (hitInstalled) hitRule else null, hitUrl) },
+            )
+        }
         Spacer(Modifier.height(12.dp))
         DialogActions {
             DialogAction("关闭", onClick = onDismiss)
-            DialogAction(
-                "执行测试",
-                primary = true,
-                onClick = {
-                    // 输入可以是链接，也可以是一段地址/口令（文本规则据此匹配）
-                    val raw = input.trim()
-                    result = when {
-                        raw.isEmpty() -> "先输入链接或一段文本"
-                        !rulesEnabled -> "规则总开关已关闭，实际不会命中任何规则"
-                        rules.isEmpty() -> "当前没有启用中的规则，将交由系统浏览器打开"
-                        else -> {
-                            val hit = UrlUtil.matchDispatch(raw, rules, DispatchRule.FROM_CLICK)
-                            if (hit == null) {
-                                "未命中：该链接将交由系统浏览器打开"
-                            } else {
-                                val label = names[hit.target] ?: hit.target
-                                val finalUrl = UrlUtil.expandDispatch(raw, hit).ifBlank {
-                                    "（提示：规则要求的字段没提取到，实际会回退原链接）"
-                                }
-                                "命中 → ${actionLabel(hit.action)}｜${label}\n最终链接：${finalUrl}"
-                            }
-                        }
-                    }
-                },
-            )
+            DialogAction("执行测试", primary = hitRule == null, onClick = { runTest() })
         }
     }
 }
