@@ -57,12 +57,19 @@ object NoticePresenter {
         StandardNotice.ensureChannel(ctx)
 
         val rule = matchRule(ctx, url)
-        val targetPkg = rule?.target?.takeIf { it.isNotBlank() }
+        val rawTarget = rule?.target?.takeIf { it.isNotBlank() }
+        // 目标应用已经被卸载：和气泡保持一致按浏览器处理。
+        // 否则 displayPkg 指向一个不存在的包，名字退回「浏览器」、图标退成占位圆环，
+        // 标题却还是「确定打开 …」，点下去又回退浏览器 —— 三处都对不上。
+        val installedTarget = rawTarget?.takeIf {
+            runCatching { ctx.packageManager.getApplicationInfo(it, 0) }.isSuccess
+        }
+        val effectiveRule = if (rawTarget != null && installedTarget == null) null else rule
         // 没命中规则时按系统默认浏览器来展示：右下角气泡认的就是它，
         // 不能拿 ExLink 自己的名字顶上，否则会弹出「不用内置浏览器打开 + 一长串链接」
-        val displayPkg = targetPkg ?: BrowserResolver.resolve(ctx, url)
+        val displayPkg = installedTarget ?: BrowserResolver.resolve(ctx, url)
         val appName = BrowserResolver.label(ctx, displayPkg) ?: "浏览器"
-        val title = if (targetPkg != null) "确定打开 $appName" else "用 $appName 打开"
+        val title = if (installedTarget != null) "确定打开 $appName" else "用 $appName 打开"
         // 正文不再放链接：那条 URL 对用户没有信息量，还容易被当成可点的东西
         val body = "前往${appName}查看内容"
         val appIcon = AppIcon.bitmap(ctx, displayPkg)
@@ -71,7 +78,7 @@ object NoticePresenter {
 
         // 和气泡同一套规则翻译：百度网盘这类只认 bdnetdisk:// 的目标，
         // 用 ACTION_VIEW + http 是打不开的
-        val openIntent = OpenIntent.build(ctx, url, rule)
+        val openIntent = OpenIntent.build(ctx, url, effectiveRule)
         val contentIntent = PendingIntent.getActivity(
             ctx,
             0,
