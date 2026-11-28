@@ -75,6 +75,11 @@ class BubbleOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 关闭「规则总开关」时用来收掉已经浮在屏幕上的气泡
+        if (intent?.getBooleanExtra(EXTRA_HIDE, false) == true) {
+            removeBubble()
+            return START_STICKY
+        }
         val pkg = intent?.getStringExtra(EXTRA_PKG)
         val url = intent?.getStringExtra(EXTRA_URL)
         // pkg 允许为空：没命中规则时就是空包名，气泡改显示默认浏览器
@@ -920,6 +925,14 @@ class BubbleOverlayService : Service() {
         private const val EXTRA_PKG = "pkg"
         private const val EXTRA_URL = "url"
         private const val EXTRA_AUTO = "auto"
+        private const val EXTRA_HIDE = "hide"
+
+        /** 收掉当前气泡：关闭规则总开关时调用，避免它挂到自动消失才没。 */
+        fun hide(context: Context) {
+            if (instance == null) return
+            val intent = Intent(context, BubbleOverlayService::class.java).putExtra(EXTRA_HIDE, true)
+            runCatching { context.startService(intent) }
+        }
 
         /**
          * 跨进程调用的入口。

@@ -71,6 +71,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.DispatchRule
 import io.github.sol01st.nobrowser.core.RuleMerge
 import io.github.sol01st.nobrowser.core.TextRules
@@ -481,6 +482,9 @@ fun DispatchScreen(
                                     onCheckedChange = { on ->
                                         rulesEnabled = on
                                         store.saveRulesEnabled(on)
+                                        // 关掉总开关时把已经浮在屏幕上的气泡收掉，
+                                        // 否则它会一直挂到自动消失，看起来像「关了还弹」
+                                        if (!on) hideBubble(context)
                                         scope.launch {
                                             val json = store.exportJson(store.load())
                                             withContext(Dispatchers.IO) {
@@ -1475,3 +1479,20 @@ private fun selfCheck(sample: String, rule: DispatchRule, targetLabel: String): 
 
 /** PullToRefresh 默认文案是英文，这里给出简体中文四态（与首页一致）。 */
 private val DispatchRefreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新…", "刷新完成")
+
+/**
+ * 让气泡服务收掉当前气泡。
+ *
+ * 关闭「规则总开关」时调用：气泡是独立悬浮窗，开关只影响之后要不要弹，
+ * 不会自己去收已经画出来的那个，用户看到的就是「关了还挂着」。
+ */
+private fun hideBubble(context: android.content.Context) {
+    runCatching {
+        context.contentResolver.call(
+            android.net.Uri.parse("content://" + Constants.CHOOSER_POS_AUTHORITY + "/hide"),
+            "hide",
+            null,
+            null,
+        )
+    }
+}

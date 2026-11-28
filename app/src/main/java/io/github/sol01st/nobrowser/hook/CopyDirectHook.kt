@@ -372,6 +372,10 @@ object CopyDirectHook {
      */
     private fun loadSettings(module: XposedModule): Settings {
         val json = configJson(module)
+        // 一个字段都读不到时不能假设「规则总开关是开着的」。
+        // 用户刚关掉总开关、宿主进程又拿不到 provider 的时候，旧逻辑会按 true 继续弹气泡，
+        // 表现就是「总开关关了复制还弹」——配置未知时宁可什么都不做。
+        if (json.isNullOrBlank()) return Settings(emptyList(), false, false)
         return Settings(
             RulesCodec.decodeDispatch(json),
             RulesCodec.bubbleOverlayOf(json),

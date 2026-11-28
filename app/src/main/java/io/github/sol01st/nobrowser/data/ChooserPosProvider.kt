@@ -95,6 +95,12 @@ class ChooserPosProvider : ContentProvider() {
 
             // 复制气泡：Xposed 侧命中规则后调这里，让常驻服务显示自绘悬浮窗。
             // 三个触发源（系统通道 / 应用通道 / 历史遗留）可能同时到达，这里做主进程统一去重。
+            METHOD_HIDE -> {
+                // 关掉「规则总开关」时把已经浮在屏幕上的气泡收掉
+                BubbleOverlayService.hide(ctx)
+                Bundle().apply { putBoolean(KEY_OK, true) }
+            }
+
             METHOD_SHOW -> {
                 // 诊断用：`content call --arg "url|pkg"` 也能触发，省去 --extra 里冒号转义的麻烦
                 val url = extras?.getString("url") ?: arg?.substringBefore('|')?.takeIf { it.isNotBlank() }
@@ -196,6 +202,7 @@ class ChooserPosProvider : ContentProvider() {
         const val METHOD_GET_BUBBLE = "get_bubble"
         const val METHOD_SET_BUBBLE = "set_bubble"
         const val METHOD_SHOW = "show"
+        const val METHOD_HIDE = "hide"
         const val METHOD_CHANNEL_GET = "channel_get"
         const val METHOD_CHANNEL_SET = "channel_set"
         /** 给 system_server 兜底读配置用：那边 getRemotePreferences 可能拿不到。 */
