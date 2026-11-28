@@ -384,12 +384,11 @@ object CopyDirectHook {
     }
 
     /**
-     * 配置 JSON：优先问 app 的 provider，读不到才退回 remote prefs。
+     * 配置 JSON：只问 app 的 provider。
      *
-     * 反过来（remote 优先）会有两个坑：
-     *  - system_server 里 `getRemotePreferences` 根本读不到，之前整条链路因此不弹气泡；
-     *  - 就算读到了，LSPosed 的远程配置在进程内不刷新，改了规则要重启应用才生效。
-     * provider 背后是 app 自己的 SharedPreferences，保存即生效，一次 IPC 也就毫秒级。
+     * 不退回 LSPosed 的 remote prefs —— 那是「发布那一刻」的快照，进程内不刷新：
+     * 用户关掉总开关后宿主进程读到的还是旧的 rulesEnabled=true。
+     * provider 背后是 app 自己的 SharedPreferences，保存即生效；真读不到就当没有配置。
      */
     private fun configJson(module: XposedModule): String? {
         val viaProvider = runCatching {
@@ -404,10 +403,10 @@ object CopyDirectHook {
                 ?.getString("json")
         }.getOrNull()
         if (!viaProvider.isNullOrBlank()) return viaProvider
-        return runCatching {
-            module.getRemotePreferences(Constants.PREFS_NAME)
-                .getString(Constants.PREFS_KEY_RULES, null)
-        }.getOrNull()
+        // 不再退回 LSPosed 的 remote prefs：那是「发布那一刻」的快照，进程内不刷新。
+        // 用户关掉总开关后，宿主进程里读到的还是旧的 rulesEnabled=true，
+        // 表现就是「总开关关了复制还弹气泡，而且规则表为空所以一律显示浏览器」。
+        return null
     }
 
     private const val METHOD_CHANNEL_GET = "channel_get"
