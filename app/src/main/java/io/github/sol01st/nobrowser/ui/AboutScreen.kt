@@ -2,6 +2,8 @@ package io.github.sol01st.nobrowser.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,10 +28,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.sol01st.nobrowser.BuildConfig
+import io.github.sol01st.nobrowser.data.ModuleState
 import io.github.sol01st.nobrowser.data.UpdateChecker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -37,7 +39,6 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 fun AboutScreen(onBack: () -> Unit) {
@@ -85,6 +86,28 @@ fun AboutScreen(onBack: () -> Unit) {
         }
     }
 
+    val deviceName = remember {
+        runCatching { Settings.Global.getString(context.contentResolver, "device_name") }
+            .getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: Build.MODEL
+    }
+    val androidLine = Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")"
+
+    // 框架信息要问 binder，异步取一次即可：关于页不需要实时状态
+    var frameworkLine by remember { mutableStateOf("读取中…") }
+    LaunchedEffect(Unit) {
+        val info = withContext(Dispatchers.IO) { ModuleState.query() }
+        frameworkLine = if (!info.connected) {
+            "未连接"
+        } else {
+            val name = listOfNotNull(info.framework, info.version)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+                .ifBlank { "已连接" }
+            if (info.apiVersion > 0) "$name · API ${info.apiVersion}" else name
+        }
+    }
+
     val listState = rememberLazyListState()
 
     // 和首页一致：大标题上滑折叠成中间小标题
@@ -112,25 +135,19 @@ fun AboutScreen(onBack: () -> Unit) {
             ),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            item { SmallTitle("应用信息") }
+            item { SmallTitle("设备") }
             item {
                 GroupCard {
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        AppText("不用内置浏览器打开", fontSize = 18.sp, fontWeight = FontWeight.Medium)
-                        AppText(
-                            "点击应用内链接可选择应用内置浏览器或手机浏览器打开。",
-                            fontSize = 13.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        LabelValue("版本", BuildConfig.VERSION_NAME)
-                        LabelValue("Xposed API", "102 (libxposed)")
-                        LabelValue("包名", BuildConfig.APPLICATION_ID)
+                        LabelValue("设备名称", deviceName)
+                        LabelValue("设备型号", Build.MODEL)
+                        LabelValue("Android 版本", androidLine)
+                        LabelValue("框架服务", frameworkLine)
                     }
                 }
             }
@@ -138,6 +155,14 @@ fun AboutScreen(onBack: () -> Unit) {
             item { SmallTitle("更新") }
             item {
                 GroupCard {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    ) {
+                        LabelValue("当前版本", BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")")
+                    }
+                    GroupDivider(startIndent = 16.dp)
                     BasicComponent(
                         title = if (checking) "正在检查…" else "检查更新",
                         summary = note

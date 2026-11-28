@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -26,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -43,7 +46,6 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.TopAppBarState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -197,51 +199,48 @@ fun HomeScreen(
                         BasicComponent(
                             title = "忽略电池优化",
                             summary = if (ignoringBattery) {
-                                "已允许 · 系统省电策略不会再限制本应用的复制气泡"
+                                "系统省电策略不会再限制本应用的复制气泡"
                             } else {
-                                "未允许 · 点开关去系统设置里选「无限制」"
+                                "点这一行去系统设置里选「无限制」"
+                            },
+                            onClick = {
+                                context.startActivity(KeepAlive.batteryOptimizationIntent(context))
                             },
                             endActions = {
-                                Switch(
-                                    checked = ignoringBattery,
-                                    onCheckedChange = {
-                                        context.startActivity(KeepAlive.batteryOptimizationIntent(context))
-                                    },
-                                )
+                                StatusPill(ignoringBattery)
+                                NxbArrow()
                             },
                         )
                         GroupDivider()
                         BasicComponent(
                             title = "允许自启动",
                             summary = if (autoStart) {
-                                "已允许 · 主进程被清理后能自动拉回，气泡与位置记忆不会中断"
+                                "主进程被清理后能自动拉回，气泡与位置记忆不会中断"
                             } else {
-                                "未允许 · 主进程被清理后复制气泡不再弹出，胶囊位置也会各记各的"
+                                "主进程被清理后复制气泡不再弹出，胶囊位置也会各记各的"
+                            },
+                            onClick = {
+                                context.startActivity(KeepAlive.appDetailsIntent(context))
                             },
                             endActions = {
-                                Switch(
-                                    checked = autoStart,
-                                    onCheckedChange = {
-                                        context.startActivity(KeepAlive.appDetailsIntent(context))
-                                    },
-                                )
+                                StatusPill(autoStart)
+                                NxbArrow()
                             },
                         )
                         GroupDivider()
                         BasicComponent(
                             title = "显示在其他应用上层",
                             summary = if (overlayAllowed) {
-                                "已允许 · 复制后的气泡能浮在其他应用上"
+                                "复制后的气泡能浮在其他应用上"
                             } else {
-                                "未允许 · 点开关去授权，否则复制后不弹气泡"
+                                "点这一行去授权，否则复制后不弹气泡"
+                            },
+                            onClick = {
+                                context.startActivity(KeepAlive.overlayPermissionIntent(context))
                             },
                             endActions = {
-                                Switch(
-                                    checked = overlayAllowed,
-                                    onCheckedChange = {
-                                        context.startActivity(KeepAlive.overlayPermissionIntent(context))
-                                    },
-                                )
+                                StatusPill(overlayAllowed)
+                                NxbArrow()
                             },
                         )
                     }
@@ -292,11 +291,11 @@ private fun StatusHeroCard(
         false -> "已连接 · 未生效"
         else -> "模块未激活"
     }
-    val clickLine = if (enabledApps > 0) "$enabledApps 个应用" else "未开启"
+    val clickLine = if (enabledApps > 0) "$enabledApps 个应用点击接管中" else "还没有应用点击接管"
     val copyLine = when {
         rulesCount == 0 -> "暂无规则"
-        rulesOn -> "$rulesCount 条规则 · 所有应用都生效"
-        else -> "$rulesCount 条规则 · 总开关已关闭"
+        rulesOn -> "$rulesCount 条规则启用中 · 复制对所有应用生效"
+        else -> "$rulesCount 条规则已暂停"
     }
     val onSurface = MiuixTheme.colorScheme.onSurface
     val summaryColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
@@ -330,8 +329,8 @@ private fun StatusHeroCard(
                     AppText(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = onSurface)
                     // 点击接管和复制直达的作用范围完全不同：前者只在这几个应用里生效，
                     // 后者对所有应用都生效。合成一行用户会误以为只有这 7 个应用能用。
-                    AppText("点击接管 $clickLine", fontSize = 13.sp, color = summaryColor)
-                    AppText("复制直达 $copyLine", fontSize = 13.sp, color = summaryColor)
+                    AppText(clickLine, fontSize = 13.sp, color = summaryColor)
+                    AppText(copyLine, fontSize = 13.sp, color = summaryColor)
                     AppText(
                         frameworkLine ?: "等待框架信息",
                         fontSize = 13.sp,
@@ -373,6 +372,37 @@ private fun StatusCircle(ok: Boolean, color: Color, modifier: Modifier = Modifie
             color = color,
             style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
+    }
+}
+
+/**
+ * 权限行的状态徽章。
+ *
+ * 这三项权限应用自己改不了，只能跳系统设置，用开关样式等于承诺了一个做不到的动作，
+ * 所以改成「状态文字 + 箭头」，整行点击即入口。
+ */
+@Composable
+private fun StatusPill(ok: Boolean, okText: String = "已允许", badText: String = "未开启") {
+    val dark = LocalDarkTheme.current
+    val fg = when {
+        ok && dark -> Color(0xFF4ADE80)
+        ok -> Color(0xFF1E9B4B)
+        dark -> Color(0xFFFBBF24)
+        else -> Color(0xFFB26A00)
+    }
+    val bg = when {
+        ok && dark -> Color(0xFF17381F)
+        ok -> Color(0xFFE9F8EE)
+        dark -> Color(0xFF3A2A10)
+        else -> Color(0xFFFFF2DA)
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+    ) {
+        AppText(if (ok) okText else badText, fontSize = 12.sp, color = fg, fontWeight = FontWeight.Medium)
     }
 }
 
