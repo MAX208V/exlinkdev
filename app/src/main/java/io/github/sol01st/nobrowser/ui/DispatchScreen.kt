@@ -22,7 +22,11 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +52,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -58,19 +63,32 @@ import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import io.github.sol01st.nobrowser.core.Constants
 import io.github.sol01st.nobrowser.core.DispatchRule
 import io.github.sol01st.nobrowser.core.OpenIntent
@@ -78,12 +96,15 @@ import io.github.sol01st.nobrowser.core.RuleMerge
 import io.github.sol01st.nobrowser.core.TextRules
 import io.github.sol01st.nobrowser.core.UrlUtil
 import io.github.sol01st.nobrowser.data.CloudRules
+import io.github.sol01st.nobrowser.data.OFFICIAL_PACKS
+import io.github.sol01st.nobrowser.data.officialUrl
 import io.github.sol01st.nobrowser.data.RuleInstaller
 import io.github.sol01st.nobrowser.data.InstalledApps
 import io.github.sol01st.nobrowser.data.RuleStore
 import io.github.sol01st.nobrowser.data.ScopeManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Icon
@@ -190,6 +211,16 @@ fun DispatchScreen(
     var search by remember { mutableStateOf("") }
     var rulesEnabled by remember { mutableStateOf(store.loadRulesEnabled()) }
     var pendingDelete by remember { mutableStateOf<Int?>(null) }
+    /** 拖动排序期间的临时顺序；null 表示没在拖，此时显示 rules 本身。 */
+    var dragOrder by remember { mutableStateOf<List<DispatchRule>?>(null) }
+    /** 正在拖的那一行：用 target+match 当稳定 key，换位时这块组合状态才不会丢。 */
+    var dragKey by remember { mutableStateOf<String?>(null) }
+    /** 正在拖的行在列表中的位置，-1 表示没有拖动。 */
+    var dragIndex by remember { mutableIntStateOf(-1) }
+    /** 拖动行相对当前槽位的位移（px）。 */
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    /** 行高（px）：绝对定位和换位阈值都用它；首帧还没测到时先用 58dp 顶一下。 */
+    var rowHeightPx by remember { mutableIntStateOf(0) }
     /** 粘贴导入对话框。 */
     var pasteOpen by remember { mutableStateOf(false) }
     /** 导出为文本（整页覆盖在列表之上）。 */
@@ -201,6 +232,14 @@ fun DispatchScreen(
     val names = remember(installed) { installed.associate { it.pkg to it.label } }
     /** 应用名 → 包名，粘贴导入时用来把「网易云音乐」换算成包名。 */
     val labels = remember(installed) { TextRules.labelsOf(installed.map { it.label to it.pkg }) }
+
+    /** 规则在列表里的稳定标识：换位动画靠它保住每行的组合状态。 */
+    fun ruleKey(r: DispatchRule): String = r.target + "|" + r.match
+
+    /** 屏幕高度（px），拖动时判断「手指是否到了上下边缘」。 */
+    val viewportHeightPx = with(LocalDensity.current) {
+        LocalConfiguration.current.screenHeightDp.dp.roundToPx()
+    }.toFloat()
 
     val isEditing = editing != null
     // 导出页也是整页：一起把底栏和加号收起来，否则它们会压在导出按钮上
@@ -378,6 +417,22 @@ fun DispatchScreen(
                     exporting = true
                 },
             )
+            GroupDivider()
+            BasicComponent(
+                title = "按名称重排顺序",
+                summary = "恢复成拼音序；实际匹配顺序也会一起改",
+                onClick = {
+                    menuOpen = false
+                    val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
+                    val sorted = rules.sortedWith { a, b ->
+                        val na = a.name.ifBlank { names[a.target] ?: a.target }
+                        val nb = b.name.ifBlank { names[b.target] ?: b.target }
+                        collator.compare(na, nb)
+                    }
+                    commit(sorted.toMutableList())
+                    HintState.show("已按名称重排")
+                },
+            )
             Spacer(Modifier.height(10.dp))
             DialogActions {
                 DialogAction("关闭", onClick = { menuOpen = false })
@@ -387,6 +442,7 @@ fun DispatchScreen(
 
     if (cloudOpen) {
         CloudImportDialog(
+            current = rules,
             onDismiss = { cloudOpen = false },
             onImport = { imported ->
                 // 重复的覆盖、不重复的新增：以前是直接往后追加，同一份仓库拉两次就出现两条一样的规则
@@ -535,22 +591,36 @@ fun DispatchScreen(
                         }
                     }
 
-                    // 只影响显示顺序：匹配仍按列表原有顺序（顺序即优先级），
-                    // 排序不会把某条规则提成更高优先。
-                    val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
-                    val visible = rules.withIndex()
-                        .filter { (_, r) ->
-                            search.isBlank() ||
-                                r.name.contains(search, true) ||
-                                r.match.contains(search, true) ||
-                                r.target.contains(search, true) ||
-                                (names[r.target] ?: "").contains(search, true)
+                    if (search.isBlank() && rules.size > 1) {
+                        item {
+                            AppText(
+                                "长按行尾把手拖动调整顺序，越靠前越先命中",
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                modifier = Modifier.padding(start = 28.dp, top = 4.dp, bottom = 2.dp),
+                            )
                         }
-                        .sortedWith { x, y ->
-                            val nx = x.value.name.ifBlank { names[x.value.target] ?: x.value.target }
-                            val ny = y.value.name.ifBlank { names[y.value.target] ?: y.value.target }
-                            collator.compare(nx, ny)
+                    } else if (search.isNotBlank()) {
+                        item {
+                            AppText(
+                                "搜索时不能调顺序，清空关键词后再拖",
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                modifier = Modifier.padding(start = 28.dp, top = 4.dp, bottom = 2.dp),
+                            )
                         }
+                    }
+
+                    // 按真实顺序显示：列表顺序就是优先级，按名称排会让人误以为排在前面就先生效。
+                    // 拖动期间（dragOrder 非 null）先用临时顺序渲染，松手那一下才落盘。
+                    val shown = dragOrder ?: rules
+                    val visible = shown.withIndex().filter { (_, r) ->
+                        search.isBlank() ||
+                            r.name.contains(search, true) ||
+                            r.match.contains(search, true) ||
+                            r.target.contains(search, true) ||
+                            (names[r.target] ?: "").contains(search, true)
+                    }
 
                     if (visible.isEmpty()) {
                         item {
@@ -563,26 +633,213 @@ fun DispatchScreen(
                         }
                     } else {
                         item {
+                            // 拖动只在「没搜索」时开放：搜索态下 visible 是子集，位置和真实索引对不上。
+                            val canDrag = search.isBlank() && visible.size > 1
+                            val density = LocalDensity.current
+                            val rowH = if (rowHeightPx > 0) rowHeightPx else with(density) { 58.dp.roundToPx() }
                             GroupCard {
                                 visible.forEachIndexed { i, entry ->
                                     if (i > 0) GroupDivider()
                                     val index = entry.index
                                     val rule = entry.value
-                                    CompactRuleRow(
-                                        dimmed = !rulesEnabled,
-                                        title = rule.name.ifBlank { names[rule.target] ?: rule.target },
-                                        summary = "${matchLabel(rule.matchMode)} " +
-                                            "${matchSummary(rule.match)} · ${actionLabel(rule.action)}",
-                                        pkg = rule.target,
-                                        enabled = rule.enabled,
-                                        onToggle = { enabled ->
-                                            val list = rules.toMutableList()
-                                            list[index] = rule.copy(enabled = enabled)
-                                            commit(list)
-                                        },
-                                        onClick = { editing = index },
-                                        onLongClick = { pendingDelete = index },
-                                    )
+                                    val k = ruleKey(rule)
+                                    key(k) {
+                                        val dragging = dragKey == k
+                                        // 这一行在窗口里的 y：拖动时换算成屏幕坐标，判断手指有没有到边缘。
+                                        // 用数组而不是 state，避免每帧重组。
+                                        val rowTop = remember { floatArrayOf(0f) }
+                                        // 行自己的坐标对象：拖动时把指针的本地坐标换算成屏幕坐标。
+                                        // 不能直接用 position 的差值——行跟着手指做 graphicsLayer 位移后，
+                                        // 本地坐标会同步反向变化，差值被抵消，表现就是「来回抖动」。
+                                        val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+                                        Box(
+                                            modifier = Modifier
+                                                .zIndex(if (dragging) 1f else 0f)
+                                                // 只做绘制位移：不改变布局，所以指针的相对坐标不会被自己带偏，
+                                                // 也不会让 41 行跟着重组（上一版每帧重组就是「一直闪」的来源）。
+                                                .graphicsLayer { translationY = if (dragging) dragOffset else 0f }
+                                                .then(
+                                                    if (dragging) {
+                                                        Modifier
+                                                            .background(
+                                                                MiuixTheme.colorScheme.surface,
+                                                                RoundedCornerShape(10.dp),
+                                                            )
+                                                            .border(
+                                                                0.5.dp,
+                                                                MiuixTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                                                RoundedCornerShape(10.dp),
+                                                            )
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                )
+                                                .onGloballyPositioned { co ->
+                                                    coords[0] = co
+                                                    rowTop[0] = co.localToWindow(Offset.Zero).y
+                                                    if (i == 0 && co.size.height > 0) rowHeightPx = co.size.height
+                                                },
+                                        ) {
+                                            CompactRuleRow(
+                                                dimmed = !rulesEnabled,
+                                                title = rule.name.ifBlank { names[rule.target] ?: rule.target },
+                                                summary = "${matchLabel(rule.matchMode)} " +
+                                                    "${matchSummary(rule.match)} · ${actionLabel(rule.action)}",
+                                                pkg = rule.target,
+                                                enabled = rule.enabled,
+                                                onToggle = { enabled ->
+                                                    // 不能用组合期快照（shown/index）：手势块与行是复用的，
+                                                    // 顺序一变旧索引就指向别的规则了。按 key 现查。
+                                                    val list = (dragOrder ?: rules).toMutableList()
+                                                    val at = list.indexOfFirst { ruleKey(it) == k }
+                                                    if (at >= 0) {
+                                                        list[at] = list[at].copy(enabled = enabled)
+                                                        commit(list)
+                                                    }
+                                                },
+                                                onClick = {
+                                                    if (dragOrder == null) {
+                                                        val at = rules.indexOfFirst { ruleKey(it) == k }
+                                                        if (at >= 0) editing = at
+                                                    }
+                                                },
+                                                onLongClick = {
+                                                    val at = rules.indexOfFirst { ruleKey(it) == k }
+                                                    if (at >= 0) pendingDelete = at
+                                                },
+                                                handleModifier = if (canDrag) {
+                                                    Modifier.pointerInput(k, visible.size) {
+                                                        awaitEachGesture {
+                                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                                            // 立刻消费 DOWN：父行的 combinedClickable 长按（删除确认）
+                                                            // 就抢不到了，否则按在把手上会先弹出删除框。
+                                                            down.consume()
+                                                            var aborted = false
+                                                            withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                                                while (true) {
+                                                                    val event = awaitPointerEvent()
+                                                                    // 认「同一个手指」；注入事件的 pointer id 可能每次不同，退回取第一个
+                                                                    val c = event.changes.firstOrNull { it.id == down.id }
+                                                                        ?: event.changes.firstOrNull()
+                                                                    if (c == null || !c.pressed ||
+                                                                        (c.position - down.position).getDistance() > viewConfiguration.touchSlop
+                                                                    ) {
+                                                                        aborted = true
+                                                                        break
+                                                                    }
+                                                                }
+                                                            }
+                                                            if (aborted) return@awaitEachGesture
+                                                            // 必须读最新的 rules：这个 pointerInput 块的 key 只有
+                                                            // 行身份和列表长度，拖过一次顺序变了它也不会重建，
+                                                            // 捕获的 shown 会一直是拖动前那份快照——松手时把旧顺序
+                                                            // commit 回去，表现出来就是「长按一下顺序自动恢复」。
+                                                            val snapshot = rules.toMutableList()
+                                                            dragOrder = snapshot
+                                                            dragKey = k
+                                                            dragIndex = snapshot.indexOfFirst { ruleKey(it) == k }
+                                                                .coerceAtLeast(0)
+                                                            dragOffset = 0f
+                                                            fun screenY(p: Offset): Float =
+                                                                coords[0]?.localToWindow(p)?.y
+                                                                    ?: (rowTop[0] + p.y)
+                                                            var lastY = screenY(down.position)
+                                                            var fingerY = lastY
+                                                            // 交换判定抽出来单算：手指按住不动、靠边缘自动滚动时也要重算
+                                                            fun swapIfNeeded() {
+                                                                val from = dragIndex
+                                                                if (from < 0) return
+                                                                val list = (dragOrder ?: return).toMutableList()
+                                                                val h = rowH.toFloat()
+                                                                if (dragOffset > h / 2f && from < list.lastIndex) {
+                                                                    val tmp = list[from]
+                                                                    list[from] = list[from + 1]
+                                                                    list[from + 1] = tmp
+                                                                    dragOrder = list
+                                                                    dragIndex = from + 1
+                                                                    dragOffset -= h
+                                                                } else if (dragOffset < -h / 2f && from > 0) {
+                                                                    val tmp = list[from]
+                                                                    list[from] = list[from - 1]
+                                                                    list[from - 1] = tmp
+                                                                    dragOrder = list
+                                                                    dragIndex = from - 1
+                                                                    dragOffset += h
+                                                                }
+                                                            }
+                                                            while (true) {
+                                                                // 带超时：没有新事件时也走一轮，让边缘自动滚动能连续发生
+                                                                val event = withTimeoutOrNull(24) { awaitPointerEvent() }
+                                                                if (event != null) {
+                                                                    val c = event.changes.firstOrNull { it.id == down.id }
+                                                                        ?: event.changes.firstOrNull() ?: break
+                                                                    if (!c.pressed) break
+                                                                    c.consume()
+                                                                    // 用屏幕坐标算位移：行怎么跟手移动都不影响这个值
+                                                                    val sy = screenY(c.position)
+                                                                    fingerY = sy
+                                                                    dragOffset += sy - lastY
+                                                                    lastY = sy
+                                                                    swapIfNeeded()
+                                                                }
+                                                                // 拖到上下边缘自动滚，列表 40 多条也不用手动翻
+                                                                val scroll = when {
+                                                                    fingerY < viewportHeightPx * 0.18f -> -18f
+                                                                    fingerY > viewportHeightPx * 0.82f -> 18f
+                                                                    else -> 0f
+                                                                }
+                                                                if (scroll != 0f) {
+                                                                    // 先让顶栏折叠：这里绕过 nestedScroll 直接滚列表，
+                                                                    // 不补这一步的话拖动时列表在走、顶栏不动，标题会压在内容上。
+                                                                    // 手指上滑在协议里是负值，所以取反再算。
+                                                                    val want = -scroll
+                                                                    val barConsumed = scrollBehavior.nestedScrollConnection
+                                                                        .onPreScroll(Offset(0f, want), NestedScrollSource.Drag).y
+                                                                    val remain = want - barConsumed
+                                                                    // 手势协程是「受限挂起」的，只能用非挂起的 dispatchRawDelta
+                                                                    val scrolled = if (remain != 0f) {
+                                                                        listState.dispatchRawDelta(-remain)
+                                                                    } else {
+                                                                        0f
+                                                                    }
+                                                                    if (scrolled != 0f) {
+                                                                        // 容器整体上移了 scrolled，行要补回来才不脱手
+                                                                        dragOffset += scrolled
+                                                                        // 顶栏的折叠/背景是由 contentOffset 驱动的（GlassTopAppBar 的 ramp），
+                                                                        // dispatchRawDelta 绕过了嵌套滚动，不手动记账的话顶栏就一直是展开态，
+                                                                        // 标题会压在滚上来的规则上。向下滚 contentOffset 记成负值。
+                                                                        val st = scrollBehavior.state
+                                                                        st.contentOffset -= scrolled
+                                                                        // 折叠位置也要跟着走：大标题的位移/淡出看的是 heightOffset，
+                                                                        // 只记 contentOffset 的话标题会原地不动、内容直接压上去。
+                                                                        st.heightOffset =
+                                                                            (st.heightOffset - scrolled)
+                                                                                .coerceIn(st.heightOffsetLimit, 0f)
+                                                                        swapIfNeeded()
+                                                                    }
+                                                                }
+                                                            }
+                                                            val moved = dragOrder
+                                                            // 只长按不拖也要有个「有没有真的换过位置」的判断：
+                                                            // 顺序没变就别写盘，避免一次误触把落盘顺序重写一遍。
+                                                            val changed = moved != null &&
+                                                                moved.map { ruleKey(it) } != rules.map { ruleKey(it) }
+                                                            dragKey = null
+                                                            dragIndex = -1
+                                                            dragOffset = 0f
+                                                            dragOrder = null
+                                                            if (moved != null && changed) {
+                                                                commit(moved.toMutableList())
+                                                                HintState.show("顺序已更新")
+                                                            }
+                                                        }
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1169,30 +1426,53 @@ private fun AppPickerDialog(
 /**
  * 云端规则导入。
  *
- * 地址完全由用户提供，模块不内置任何托管点，也不做任何上报。
+ * 官方仓库的包名清单写死在 [OFFICIAL_PACKS] 里：少一次 index 请求，
+ * 仓库挂了也能把包列出来。自定义地址仍然接受任意返回 JSON 的 URL
+ * （GitHub raw、jsDelivr、自建服务器都行）。
  */
 @Composable
 private fun CloudImportDialog(
+    current: List<DispatchRule>,
     onDismiss: () -> Unit,
     onImport: (List<DispatchRule>) -> Unit,
 ) {
+    val context = LocalContext.current
     var address by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var fetched by remember { mutableStateOf<List<DispatchRule>>(emptyList()) }
+    var picked by remember { mutableStateOf<String?>(null) }
+    var added by remember { mutableStateOf(0) }
+    var updated by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    fun load() {
+    fun load(raw: String) {
         if (busy) return
+        val url = raw.trim()
+        if (url.isEmpty()) {
+            message = "先选一个规则包，或填一个 JSON 地址"
+            return
+        }
         busy = true
         message = null
         fetched = emptyList()
+        added = 0
+        updated = 0
         scope.launch {
-            val result = runCatching { withContext(Dispatchers.IO) { CloudRules.fetch(address) } }
+            val result = runCatching { withContext(Dispatchers.IO) { CloudRules.fetch(url) } }
             busy = false
             result.onSuccess { list ->
+                // 差异必须按导入时同样的预处理 + 同样的合并规则算，否则数字和实际导入对不上
+                val adjusted = RuleInstaller.adjust(context, list)
+                val merged = RuleMerge.mergeDispatch(current, adjusted)
                 fetched = list
-                message = if (list.isEmpty()) "没有解析到有效规则" else "解析到 ${list.size} 条规则"
+                added = merged.added
+                updated = merged.updated
+                message = when {
+                    list.isEmpty() -> "远端 0 条：没有解析到有效规则"
+                    added == 0 && updated == 0 -> "远端 ${list.size} 条，和本地完全一致"
+                    else -> "远端 ${list.size} 条 · 新增 $added · 覆盖 $updated"
+                }
             }.onFailure {
                 message = "获取失败：${it.message ?: it.javaClass.simpleName}"
             }
@@ -1203,15 +1483,37 @@ private fun CloudImportDialog(
         AppText("从云端仓库恢复", fontSize = 18.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(6.dp))
         AppText(
-            "填入返回 JSON 的地址，支持裸数组、dispatch 或 rules 结构",
+            "选官方规则包，或填一个返回 JSON 的地址",
             fontSize = 12.sp,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
+        Spacer(Modifier.height(12.dp))
+        AppText("使用官方仓库", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OFFICIAL_PACKS.forEach { pack ->
+                PackChip(
+                    text = pack.label,
+                    selected = picked == pack.label,
+                    onClick = {
+                        picked = pack.label
+                        address = officialUrl(pack.file)
+                        load(address)
+                    },
+                )
+            }
+        }
         Spacer(Modifier.height(10.dp))
         TextField(
             value = address,
             onValueChange = {
                 address = it
+                picked = null
                 message = null
                 fetched = emptyList()
             },
@@ -1220,13 +1522,13 @@ private fun CloudImportDialog(
             singleLine = false,
             modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.height(10.dp))
         message?.let {
-            AppText(it, fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             Spacer(Modifier.height(10.dp))
+            AppText(it, fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }
         if (fetched.isNotEmpty()) {
-            LazyColumn(Modifier.heightIn(max = 260.dp)) {
+            Spacer(Modifier.height(10.dp))
+            LazyColumn(Modifier.heightIn(max = 240.dp)) {
                 items(fetched, key = { it.target + it.match }) { rule ->
                     BasicComponent(
                         title = rule.name.ifBlank { rule.target },
@@ -1236,23 +1538,49 @@ private fun CloudImportDialog(
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
         }
+        Spacer(Modifier.height(12.dp))
         DialogActions {
-            DialogAction("关闭", onClick = onDismiss)
-            DialogAction(
-                if (busy) "获取中…" else "获取",
-                primary = fetched.isEmpty(),
-                onClick = { load() },
-            )
-            if (fetched.isNotEmpty()) {
+            if (fetched.isEmpty()) {
+                DialogAction("关闭", onClick = onDismiss)
                 DialogAction(
-                    "添加 ${fetched.size} 条",
+                    if (busy) "获取中…" else "检查更新",
+                    primary = true,
+                    onClick = { load(address) },
+                )
+            } else {
+                DialogAction("重新检查", onClick = { load(address) })
+                DialogAction(
+                    "导入 ${fetched.size} 条",
                     primary = true,
                     onClick = { onImport(fetched) },
                 )
             }
         }
+    }
+}
+
+/** 官方规则包的小胶囊按钮。 */
+@Composable
+private fun PackChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    val fill = when {
+        selected -> MiuixTheme.colorScheme.primary
+        LocalDarkTheme.current -> Color.White.copy(alpha = 0.08f)
+        else -> Color.Black.copy(alpha = 0.06f)
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(fill)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        AppText(
+            text,
+            fontSize = 13.sp,
+            color = if (selected) Color.White else MiuixTheme.colorScheme.onSurface,
+        )
     }
 }
 
@@ -1307,6 +1635,8 @@ private fun CompactRuleRow(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     dimmed: Boolean = false,
+    /** 拖拽把手的手势修饰符；null 表示这行不可拖动（搜索态）。 */
+    handleModifier: Modifier? = null,
 ) {
     Row(
         modifier = Modifier
@@ -1340,6 +1670,19 @@ private fun CompactRuleRow(
             // 总开关关闭时开关本身也再淡一档，否则那抹蓝色比灰掉的文字还抢眼
             modifier = Modifier.alpha(if (dimmed) 0.6f else 1f),
         )
+        if (handleModifier != null) {
+            Box(
+                modifier = handleModifier.size(40.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Default.Menu,
+                    contentDescription = "拖动排序",
+                    modifier = Modifier.size(18.dp),
+                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+        }
         NxbArrowStrong()
     }
 }

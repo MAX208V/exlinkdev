@@ -728,6 +728,9 @@ fun NxbPageScaffold(
                     content(barHeight)
                 }
             }
+            // 这里不要垫实色底：GlassTopAppBar 的前景高度比内容留白小，多出来的那条会压在
+            // 内容首行上（展开态整块被切掉）。背景带由折叠进度自己画，
+            // heightOffsetLimit 由 TopAppBarLayout 按大标题实测高度写入。
             GlassTopAppBar(
                 title = title,
                 largeTitle = largeTitle,

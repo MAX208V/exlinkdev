@@ -53,3 +53,30 @@ object CloudRules {
     fun encode(rules: List<DispatchRule>): String =
         JSONObject().put("dispatch", JSONArray().apply { rules.forEach { put(it.toJson()) } }).toString()
 }
+
+/** 官方规则仓库根地址（仓库：https://github.com/SoL01St/exlink-rules）。 */
+const val OFFICIAL_RULES_BASE = "https://raw.githubusercontent.com/SoL01St/exlink-rules/main/"
+
+/**
+ * 官方仓库里的一个规则包。
+ *
+ * [count] 只用于列表上的参考，真实条数以拉回来的 JSON 为准；对不上也不影响导入。
+ */
+data class RulePack(val label: String, val file: String, val count: Int)
+
+/**
+ * 内置的官方规则包清单。
+ *
+ * 故意写死在代码里，而不是运行时先去仓库拉一份 index：少一次请求，
+ * 仓库被墙或临时挂掉时，包名和地址仍然能显示出来，用户也还能手填地址。
+ */
+val OFFICIAL_PACKS: List<RulePack> = listOf(
+    RulePack("全部规则", "rules.json", 40),
+    RulePack("网盘", "packs/netdisk.json", 9),
+    RulePack("电商", "packs/shopping.json", 9),
+    RulePack("内容", "packs/content.json", 19),
+    RulePack("工具", "packs/tools.json", 3),
+)
+
+/** 把包文件名拼成 raw 地址。 */
+fun officialUrl(file: String): String = OFFICIAL_RULES_BASE + file

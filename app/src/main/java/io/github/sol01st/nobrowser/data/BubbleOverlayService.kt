@@ -690,6 +690,21 @@ class BubbleOverlayService : Service() {
                     putExtra(Intent.EXTRA_TEXT, openUrl)
                 }
 
+                DispatchRule.OPEN_COPY -> {
+                    // 口令、验证码这类纯文本：剪贴板里本来就是原文，这里只把目标应用带到前台，
+                    // 它会自己读剪贴板（支付宝口令就是这么工作的）。故意不再写一次剪贴板，
+                    // 否则又会触发一轮复制监听、再弹一个气泡。
+                    // 必须用 getLaunchIntentForPackage 拿带 component 的启动意图：
+                    // 支付宝的 LAUNCHER 没声明 DEFAULT，用 MAIN + LAUNCHER + 包名去解析会失败。
+                    val launch = packageManager.getLaunchIntentForPackage(rule.target)
+                    if (launch == null) {
+                        record("fallback", "browser")
+                        openBrowser(openUrl, store.loadRootBoost())
+                        return
+                    }
+                    launch
+                }
+
                 DispatchRule.OPEN_SCHEME -> {
                     // 捕获组没取到时 expandDispatch 返回空串：这时不能把残废地址发出去
                     // （得物收到空的 spuId 会自己再跳一次浏览器，看起来就是「点了没反应」），
@@ -712,10 +727,14 @@ class BubbleOverlayService : Service() {
                     }
                 }
             }
-            if (rule.activity.isNotBlank() && rule.action != DispatchRule.OPEN_SEND) {
-                intent.setClassName(rule.target, rule.activity)
-            } else {
-                intent.setPackage(rule.target)
+            // OPEN_COPY 用的是系统给的启动意图（自带 component），再 setPackage 会把 component 清掉，
+            // 变成「按包名解析 LAUNCHER」，支付宝这类没声明 DEFAULT 的应用会直接解析失败。
+            if (rule.action != DispatchRule.OPEN_COPY) {
+                if (rule.activity.isNotBlank() && rule.action != DispatchRule.OPEN_SEND) {
+                    intent.setClassName(rule.target, rule.activity)
+                } else {
+                    intent.setPackage(rule.target)
+                }
             }
             intent
         } else {
