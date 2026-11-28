@@ -6,15 +6,12 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -91,7 +88,7 @@ fun AboutScreen(onBack: () -> Unit) {
             .getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
             ?: Build.MODEL
     }
-    val androidLine = Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")"
+    val androidLine = "Android " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")"
 
     // 框架信息要问 binder，异步取一次即可：关于页不需要实时状态
     var frameworkLine by remember { mutableStateOf("读取中…") }
@@ -103,8 +100,8 @@ fun AboutScreen(onBack: () -> Unit) {
             val name = listOfNotNull(info.framework, info.version)
                 .filter { it.isNotBlank() }
                 .joinToString(" ")
-                .ifBlank { "已连接" }
-            if (info.apiVersion > 0) "$name · API ${info.apiVersion}" else name
+                .ifBlank { "框架" }
+            if (info.apiVersion > 0) "已连接 · $name · API ${info.apiVersion}" else "已连接 · $name"
         }
     }
 
@@ -138,31 +135,27 @@ fun AboutScreen(onBack: () -> Unit) {
             item { SmallTitle("设备") }
             item {
                 GroupCard {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        LabelValue("设备名称", deviceName)
-                        LabelValue("设备型号", Build.MODEL)
-                        LabelValue("Android 版本", androidLine)
-                        LabelValue("框架服务", frameworkLine)
-                    }
+                    BasicComponent(title = "设备名称", summary = deviceName)
+                    GroupDivider()
+                    BasicComponent(title = "设备型号", summary = Build.MODEL)
+                    GroupDivider()
+                    BasicComponent(title = "Android 版本", summary = androidLine)
+                }
+            }
+            item {
+                GroupCard {
+                    BasicComponent(title = "框架服务", summary = frameworkLine)
                 }
             }
 
             item { SmallTitle("更新") }
             item {
                 GroupCard {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                    ) {
-                        LabelValue("当前版本", BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")")
-                    }
-                    GroupDivider(startIndent = 16.dp)
+                    BasicComponent(
+                        title = "当前版本",
+                        summary = BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")",
+                    )
+                    GroupDivider()
                     BasicComponent(
                         title = if (checking) "正在检查…" else "检查更新",
                         summary = note
