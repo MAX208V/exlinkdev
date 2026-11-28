@@ -148,6 +148,13 @@ object NoticePresenter {
         UrlUtil.matchDispatch(url, store.loadDispatch(), DispatchRule.FROM_COPY)
     }.getOrNull()
 
+    /** 收掉当前这条复制直达通知（关闭规则总开关时和气泡一起清）。 */
+    fun clear(ctx: Context) {
+        if (lastNoticeId == 0) return
+        runCatching { NotificationManagerCompat.from(ctx).cancel(lastNoticeId) }
+        lastNoticeId = 0
+    }
+
     private fun canPost(ctx: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(

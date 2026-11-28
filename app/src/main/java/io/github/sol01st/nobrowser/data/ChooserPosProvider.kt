@@ -96,8 +96,9 @@ class ChooserPosProvider : ContentProvider() {
             // 复制气泡：Xposed 侧命中规则后调这里，让常驻服务显示自绘悬浮窗。
             // 三个触发源（系统通道 / 应用通道 / 历史遗留）可能同时到达，这里做主进程统一去重。
             METHOD_HIDE -> {
-                // 关掉「规则总开关」时把已经浮在屏幕上的气泡收掉
+                // 关掉「规则总开关」时把已经浮在屏幕上的气泡和通知一并收掉
                 BubbleOverlayService.hide(ctx)
+                NoticePresenter.clear(ctx)
                 Bundle().apply { putBoolean(KEY_OK, true) }
             }
 
