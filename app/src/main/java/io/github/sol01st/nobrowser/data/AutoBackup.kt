@@ -35,17 +35,16 @@ object AutoBackup {
     const val FREQ_WEEKLY = "weekly"
     const val FREQ_MANUAL = "manual"
 
-    /** 页面上的顺序：周期从短到长，最后是纯手动。 */
-    val FREQS = listOf(FREQ_DAILY, FREQ_THREE_DAYS, FREQ_WEEKLY, FREQ_MANUAL)
+    /** 页面上的顺序：周期从短到长。 */
+    val FREQS = listOf(FREQ_DAILY, FREQ_THREE_DAYS, FREQ_WEEKLY)
 
     /** 闹钟间隔：比最短周期（1 天）短得多，保证「到点」之后最多 6 小时就真的跑一次。 */
     private const val TICK_MS = 6L * 60 * 60 * 1000
 
     fun freqLabel(freq: String): String = when (freq) {
-        FREQ_DAILY -> "每天"
         FREQ_THREE_DAYS -> "每 3 天"
         FREQ_WEEKLY -> "每周"
-        else -> "仅手动"
+        else -> "每天"
     }
 
     private fun intervalMs(freq: String): Long = when (freq) {
@@ -59,7 +58,9 @@ object AutoBackup {
 
     fun enabled(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_ENABLED, false)
 
-    fun freq(ctx: Context): String = sp(ctx).getString(KEY_FREQ, FREQ_MANUAL) ?: FREQ_MANUAL
+    /** 旧版本存过 "manual"，现在周期只剩三档，读到旧值按「每天」处理。 */
+    fun freq(ctx: Context): String =
+        (sp(ctx).getString(KEY_FREQ, FREQ_DAILY) ?: FREQ_DAILY).takeIf { it != FREQ_MANUAL } ?: FREQ_DAILY
 
     fun wifiOnly(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_WIFI_ONLY, false)
 

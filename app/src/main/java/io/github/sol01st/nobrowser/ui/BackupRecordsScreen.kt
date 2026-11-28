@@ -418,7 +418,7 @@ fun BackupRecordsScreen(
             item { Spacer(Modifier.height(10.dp)) }
             item {
                 AppText(
-                    "恢复会覆盖当前的规则与设置；删除不可撤销。分享出去的是明文 JSON，别发到公开场合。",
+                    "恢复会覆盖当前的规则与设置；删除不可撤销。",
                     fontSize = 11.sp,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),

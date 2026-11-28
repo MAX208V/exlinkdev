@@ -64,8 +64,8 @@ object CloudBackupPrefs {
         sp(ctx).edit().clear().commit()
     }
 
-    /** 自动上传开关，默认关：只在用户明确打开后，本地备份成功才顺带上传。 */
-    fun autoUpload(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_AUTO, false)
+    /** 自动上传开关，默认开：配好连接后，本地备份成功就顺带上传。 */
+    fun autoUpload(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_AUTO, true)
 
     fun setAutoUpload(ctx: Context, value: Boolean) {
         sp(ctx).edit().putBoolean(KEY_AUTO, value).commit()

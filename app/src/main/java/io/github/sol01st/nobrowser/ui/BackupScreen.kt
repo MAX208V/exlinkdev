@@ -325,10 +325,12 @@ fun BackupScreen(
                     GroupDivider()
                     BasicComponent(
                         title = "创建后自动上云",
-                        summary = if (autoUpload) {
-                            "每次创建备份顺手推一份到云端目录"
-                        } else {
+                        summary = if (!autoUpload) {
                             "开启后创建备份会同时上传"
+                        } else if (!dav.ready) {
+                            "云端未配置，暂不会上传"
+                        } else {
+                            "每次创建备份顺手推一份到云端目录"
                         },
                         endActions = {
                             Switch(
@@ -369,7 +371,6 @@ fun BackupScreen(
                         title = "自动备份",
                         summary = when {
                             !autoEnabled -> "开启后按周期自动备份"
-                            autoFreq == AutoBackup.FREQ_MANUAL -> "已开启，但周期是「仅手动」"
                             else -> "周期 ${
                                 AutoBackup.freqLabel(autoFreq)
                             } · 本地备份${if (autoUpload && dav.ready) "并上传云端" else ""}"
@@ -392,7 +393,7 @@ fun BackupScreen(
                             selectedIndex = AutoBackup.FREQS.indexOf(autoFreq).coerceAtLeast(0),
                             backdrop = LocalGlassBackdrop.current,
                             onSelectedIndexChange = { index ->
-                                val freq = AutoBackup.FREQS.getOrElse(index) { AutoBackup.FREQ_MANUAL }
+                                val freq = AutoBackup.FREQS.getOrElse(index) { AutoBackup.FREQ_DAILY }
                                 autoFreq = freq
                                 AutoBackup.setFreq(context, freq)
                             },
@@ -427,8 +428,8 @@ fun BackupScreen(
                 )
             }
 
-            // ===== 文件交换 =====
-            item { SmallTitle("文件交换") }
+            // ===== 文件导出 =====
+            item { SmallTitle("文件导出") }
             item {
                 GroupCard {
                     BasicComponent(
