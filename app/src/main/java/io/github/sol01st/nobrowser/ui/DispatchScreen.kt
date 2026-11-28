@@ -465,8 +465,6 @@ fun DispatchScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                item { SmallTitle("直达规则") }
-
                 item {
                     GroupCard {
                         BasicComponent(
@@ -496,10 +494,28 @@ fun DispatchScreen(
                                 )
                             },
                         )
-                        GroupDivider()
-                        // 官方 SearchBar：胶囊底 + 放大镜 + 自带 SearchCleanup 清除钮，
-                        // 样式和系统搜索框一致，不用自己拼 × 图标
-                        Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                    }
+                }
+
+                if (rules.isEmpty()) {
+                    item {
+                        GroupCard {
+                            BasicComponent(
+                                title = "尚未配置直达规则",
+                                summary = "当前所有链接仍交由系统浏览器打开",
+                                onClick = { editing = -1 },
+                            )
+                        }
+                    }
+                } else {
+                    // 列表小标题 + 搜索框：总开关已经单独一栏在顶部，
+                    // 这两项只属于下面的规则列表，不参与「总开关」的语义
+                    item { SmallTitle("直达规则") }
+
+                    item {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
+                            // 官方 SearchBar：胶囊底 + 放大镜 + 自带 SearchCleanup 清除钮，
+                            // 样式和系统搜索框一致，不用自己拼 × 图标
                             SearchBar(
                                 inputField = {
                                     InputField(
@@ -517,19 +533,7 @@ fun DispatchScreen(
                             ) { }
                         }
                     }
-                }
 
-                if (rules.isEmpty()) {
-                    item {
-                        GroupCard {
-                            BasicComponent(
-                                title = "尚未配置直达规则",
-                                summary = "当前所有链接仍交由系统浏览器打开",
-                                onClick = { editing = -1 },
-                            )
-                        }
-                    }
-                } else {
                     // 只影响显示顺序：匹配仍按列表原有顺序（顺序即优先级），
                     // 排序不会把某条规则提成更高优先。
                     val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)

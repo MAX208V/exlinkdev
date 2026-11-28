@@ -261,7 +261,7 @@ fun HomeScreen(
                     GroupDivider()
                     BasicComponent(
                         title = "只想保留点击选择",
-                        summary = "去「规则」页关掉「规则总开关」，复制直达暂停，点链接仍然弹胶囊",
+                        summary = "去「规则」页关掉「规则总开关」，复制直达暂停；点链接仍然弹胶囊选择或直接系统浏览器打开",
                     )
                 }
             }
