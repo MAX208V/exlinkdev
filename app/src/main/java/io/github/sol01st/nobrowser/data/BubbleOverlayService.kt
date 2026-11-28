@@ -117,10 +117,14 @@ class BubbleOverlayService : Service() {
         val uiPkg = fresh?.target.orEmpty()
         if (uiPkg != pkg) dbg("display pkg=${pkg.ifBlank { "-" }} -> ${uiPkg.ifBlank { "browser" }}")
         // uiPkg 为空 = 没命中任何规则，改弹「用浏览器打开」：图标用系统默认浏览器
-        val targetPkg = if (uiPkg.isNotBlank()) uiPkg else resolveBrowserPkg(UrlUtil.findUri(url) ?: url)
+        // 目标应用被卸载时同样降级成浏览器：否则 label 只能退回包名（「打开 com.chat.xxx」），
+        // 配默认安卓机器人图标，根本看不出是应用没了，点下去才回退浏览器，两层不一致。
+        val uiInstalled = uiPkg.isNotBlank() &&
+            runCatching { pm.getApplicationInfo(uiPkg, 0) }.isSuccess
+        val targetPkg = if (uiInstalled) uiPkg else resolveBrowserPkg(UrlUtil.findUri(url) ?: url)
         val appInfo = runCatching { pm.getApplicationInfo(targetPkg, 0) }.getOrNull()
         val label = appInfo?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() }
-            ?: if (targetPkg.isBlank()) "浏览器" else targetPkg
+            ?: "浏览器"
 
         val density = resources.displayMetrics.density
         val padH = (16 * density).toInt()
@@ -663,6 +667,16 @@ class BubbleOverlayService : Service() {
         // 每个出口都留一条直达记录，日志页的「复制」那一栏才有内容
         fun record(result: String, via: String? = null, targetPkg: String? = rule?.target) {
             logDirect(targetPkg, rule, actionName, openUrl, result, via)
+        }
+        // 目标应用已经卸载：气泡上显示的已经是浏览器，这里也必须直接交给浏览器，
+        // 别再 setPackage 之后让系统回一句「找不到应用」再兜底。
+        if (rule != null &&
+            runCatching { packageManager.getApplicationInfo(rule.target, 0) }.isFailure
+        ) {
+            record("fallback", "browser", targetPkg = null)
+            dbg("target not installed -> browser")
+            openBrowser(openUrl, store.loadRootBoost())
+            return
         }
         val intent = if (rule != null) {
             val intent = when (rule.action) {

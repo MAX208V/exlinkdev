@@ -86,6 +86,7 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.TopAppBarState
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
@@ -191,6 +192,8 @@ fun DispatchScreen(
     var pasteOpen by remember { mutableStateOf(false) }
     /** 导出为文本（整页覆盖在列表之上）。 */
     var exporting by remember { mutableStateOf(false) }
+    /** 下拉刷新中。 */
+    var refreshing by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     val names = remember(installed) { installed.associate { it.pkg to it.label } }
@@ -429,129 +432,149 @@ fun DispatchScreen(
             }
         },
     ) { barHeight ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .nestedScroll(scrollBehavior.nestedScrollConnection),
-            contentPadding = PaddingValues(
-                start = 0.dp,
-                end = 0.dp,
-                top = barHeight + 10.dp,
-                bottom = listBottomPadding(170.dp),
-            ),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            item { SmallTitle("直达规则") }
-
-            item {
-                GroupCard {
-                    BasicComponent(
-                        title = "规则总开关",
-                        summary = if (rulesEnabled) {
-                            "关闭后直达规则全部暂停"
-                        } else {
-                            "已暂停，链接交给浏览器"
-                        },
-                        endActions = {
-                            Switch(
-                                checked = rulesEnabled,
-                                onCheckedChange = { on ->
-                                    rulesEnabled = on
-                                    store.saveRulesEnabled(on)
-                                    scope.launch {
-                                        val json = store.exportJson(store.load())
-                                        withContext(Dispatchers.IO) {
-                                            ScopeManager.publishConfig(context, json)
-                                        }
-                                    }
-
-                                },
-                            )
-                        },
-                    )
-                    GroupDivider()
-                    // 官方 SearchBar：胶囊底 + 放大镜 + 自带 SearchCleanup 清除钮，
-                    // 样式和系统搜索框一致，不用自己拼 × 图标
-                    Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
-                        SearchBar(
-                            inputField = {
-                                InputField(
-                                    query = search,
-                                    onQueryChange = { search = it },
-                                    onSearch = { },
-                                    expanded = false,
-                                    onExpandedChange = { },
-                                    label = "搜索名称或域名",
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            },
-                            expanded = false,
-                            onExpandedChange = { },
-                        ) { }
-                    }
+        /**
+         * 下拉刷新：规则存在 SharedPreferences 里，这里只重读磁盘，用来把外部导入、
+         * 另一处改动同步回列表。刷新状态显示在大标题与首栏之间（contentPadding.top = barHeight）。
+         * 顶栏折叠交给 PullToRefresh 驱动，LazyColumn 不再挂 nestedScroll。
+         */
+        PullToRefresh(
+            isRefreshing = refreshing,
+            onRefresh = {
+                refreshing = true
+                rules = store.loadDispatch()
+                rulesEnabled = store.loadRulesEnabled()
+                scope.launch {
+                    delay(600)
+                    refreshing = false
                 }
-            }
+            },
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = barHeight),
+            topAppBarScrollBehavior = scrollBehavior,
+            refreshTexts = DispatchRefreshTexts,
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 0.dp,
+                    end = 0.dp,
+                    top = barHeight + 10.dp,
+                    bottom = listBottomPadding(170.dp),
+                ),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                item { SmallTitle("直达规则") }
 
-            if (rules.isEmpty()) {
                 item {
                     GroupCard {
                         BasicComponent(
-                            title = "尚未配置直达规则",
-                            summary = "当前所有链接仍交由系统浏览器打开",
-                            onClick = { editing = -1 },
+                            title = "规则总开关",
+                            summary = if (rulesEnabled) {
+                                "关闭后直达规则全部暂停"
+                            } else {
+                                "已暂停，链接交给浏览器"
+                            },
+                            endActions = {
+                                Switch(
+                                    checked = rulesEnabled,
+                                    onCheckedChange = { on ->
+                                        rulesEnabled = on
+                                        store.saveRulesEnabled(on)
+                                        scope.launch {
+                                            val json = store.exportJson(store.load())
+                                            withContext(Dispatchers.IO) {
+                                                ScopeManager.publishConfig(context, json)
+                                            }
+                                        }
+
+                                    },
+                                )
+                            },
                         )
+                        GroupDivider()
+                        // 官方 SearchBar：胶囊底 + 放大镜 + 自带 SearchCleanup 清除钮，
+                        // 样式和系统搜索框一致，不用自己拼 × 图标
+                        Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                            SearchBar(
+                                inputField = {
+                                    InputField(
+                                        query = search,
+                                        onQueryChange = { search = it },
+                                        onSearch = { },
+                                        expanded = false,
+                                        onExpandedChange = { },
+                                        label = "搜索名称或域名",
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                },
+                                expanded = false,
+                                onExpandedChange = { },
+                            ) { }
+                        }
                     }
                 }
-            } else {
-                // 只影响显示顺序：匹配仍按列表原有顺序（顺序即优先级），
-                // 排序不会把某条规则提成更高优先。
-                val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
-                val visible = rules.withIndex()
-                    .filter { (_, r) ->
-                        search.isBlank() ||
-                            r.name.contains(search, true) ||
-                            r.match.contains(search, true) ||
-                            r.target.contains(search, true) ||
-                            (names[r.target] ?: "").contains(search, true)
-                    }
-                    .sortedWith { x, y ->
-                        val nx = x.value.name.ifBlank { names[x.value.target] ?: x.value.target }
-                        val ny = y.value.name.ifBlank { names[y.value.target] ?: y.value.target }
-                        collator.compare(nx, ny)
-                    }
 
-                if (visible.isEmpty()) {
+                if (rules.isEmpty()) {
                     item {
                         GroupCard {
                             BasicComponent(
-                                title = "没有匹配的规则",
-                                summary = "换个名称、域名或应用名试试",
+                                title = "尚未配置直达规则",
+                                summary = "当前所有链接仍交由系统浏览器打开",
+                                onClick = { editing = -1 },
                             )
                         }
                     }
                 } else {
-                    item {
-                        GroupCard {
-                            visible.forEachIndexed { i, entry ->
-                                if (i > 0) GroupDivider()
-                                val index = entry.index
-                                val rule = entry.value
-                                CompactRuleRow(
-                                    dimmed = !rulesEnabled,
-                                    title = rule.name.ifBlank { names[rule.target] ?: rule.target },
-                                    summary = "${matchLabel(rule.matchMode)} " +
-                                        "${matchSummary(rule.match)} · ${actionLabel(rule.action)}",
-                                    pkg = rule.target,
-                                    enabled = rule.enabled,
-                                    onToggle = { enabled ->
-                                        val list = rules.toMutableList()
-                                        list[index] = rule.copy(enabled = enabled)
-                                        commit(list)
-                                    },
-                                    onClick = { editing = index },
-                                    onLongClick = { pendingDelete = index },
+                    // 只影响显示顺序：匹配仍按列表原有顺序（顺序即优先级），
+                    // 排序不会把某条规则提成更高优先。
+                    val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
+                    val visible = rules.withIndex()
+                        .filter { (_, r) ->
+                            search.isBlank() ||
+                                r.name.contains(search, true) ||
+                                r.match.contains(search, true) ||
+                                r.target.contains(search, true) ||
+                                (names[r.target] ?: "").contains(search, true)
+                        }
+                        .sortedWith { x, y ->
+                            val nx = x.value.name.ifBlank { names[x.value.target] ?: x.value.target }
+                            val ny = y.value.name.ifBlank { names[y.value.target] ?: y.value.target }
+                            collator.compare(nx, ny)
+                        }
+
+                    if (visible.isEmpty()) {
+                        item {
+                            GroupCard {
+                                BasicComponent(
+                                    title = "没有匹配的规则",
+                                    summary = "换个名称、域名或应用名试试",
                                 )
+                            }
+                        }
+                    } else {
+                        item {
+                            GroupCard {
+                                visible.forEachIndexed { i, entry ->
+                                    if (i > 0) GroupDivider()
+                                    val index = entry.index
+                                    val rule = entry.value
+                                    CompactRuleRow(
+                                        dimmed = !rulesEnabled,
+                                        title = rule.name.ifBlank { names[rule.target] ?: rule.target },
+                                        summary = "${matchLabel(rule.matchMode)} " +
+                                            "${matchSummary(rule.match)} · ${actionLabel(rule.action)}",
+                                        pkg = rule.target,
+                                        enabled = rule.enabled,
+                                        onToggle = { enabled ->
+                                            val list = rules.toMutableList()
+                                            list[index] = rule.copy(enabled = enabled)
+                                            commit(list)
+                                        },
+                                        onClick = { editing = index },
+                                        onLongClick = { pendingDelete = index },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1448,3 +1471,7 @@ private fun selfCheck(sample: String, rule: DispatchRule, targetLabel: String): 
         "最终地址：$finalUrl",
     )
 }
+
+
+/** PullToRefresh 默认文案是英文，这里给出简体中文四态（与首页一致）。 */
+private val DispatchRefreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新…", "刷新完成")
