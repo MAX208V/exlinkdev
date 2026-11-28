@@ -69,6 +69,31 @@
             </intent-filter>
         </activity>
 
+        <!-- 兜底入口：常驻启用，隐藏桌面图标后仍能被 getLaunchIntentForPackage 找到。
+             系统设置「应用信息 → 打开」、第三方启动器 / 快捷方式 / 自动化、adb monkey -p
+             用的都是 PackageManager.getLaunchIntentForPackage()，它的解析方式是：
+               1) Intent(MAIN).addCategory(CATEGORY_INFO)      flags = 0
+               2) 没命中再换成 CATEGORY_LAUNCHER               flags = 0
+             所以必须带 CATEGORY_INFO 才进得了第一步（AOSP 注释里 INFO 就是
+             "desired front-door"）；CATEGORY_DEFAULT 一起带上，是为兼容个别
+             用 MATCH_DEFAULT_ONLY 实现的厂商或调用方。
+             桌面只收录 CATEGORY_LAUNCHER，因此这个别名不会出现图标。
+             不带 LAUNCHER 也是刻意的：隐藏图标时 .Launcher 整个被禁用，
+             这个常驻别名就是唯一的隐式入口。 -->
+        <activity-alias
+            android:name=".InfoEntry"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:targetActivity=".ui.EntryActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.INFO" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- 桌面图标：由设置里的「隐藏桌面图标」开关启停（LauncherIconManager），默认不隐藏。 -->
         <activity-alias
             android:name=".Launcher"
