@@ -222,25 +222,42 @@ data class DispatchRule(
         /** 两种来源都算。 */
         const val FROM_BOTH = "both"
 
-        fun fromJson(o: JSONObject): DispatchRule = DispatchRule(
-            name = o.optString("name"),
-            match = o.optString("match"),
-            matchMode = o.optString("matchMode").takeIf { it.isNotBlank() } ?: MATCH_HOST,
-            target = o.optString("target"),
-            action = o.optString("action").takeIf { it.isNotBlank() } ?: OPEN_VIEW,
-            activity = o.optString("activity"),
-            scheme = o.optString("scheme").trim(),
-            template = o.optString("template").trim(),
-            // 正则、模板这类手输字段一律去首尾空白：粘贴时多带一个空格或换行，
-            // 正则就再也匹配不上，模板里的 {1} 会静默变成空串，最后表现成
-            // 「规则明明写了、却按原链接打开」这种最难查的故障。
-            extract = o.optString("extract").trim(),
-            resolve302 = o.optBoolean("resolve302", false),
-            redistribute = o.optBoolean("redistribute", false),
-            copyAfter = o.optBoolean("copyAfter", false),
-            source = o.optString("source").takeIf { it.isNotBlank() } ?: FROM_BOTH,
-            enabled = o.optBoolean("enabled", true),
-        )
+        /**
+         * 读一条规则，同时把旧的「重写模板」归一进 Scheme 模板。
+         *
+         * 以前模板有两个字段：Scheme 模板（scheme）和重写模板（template），
+         * 写法一模一样、优先级还不同，界面上很容易填错。现在只保留 Scheme 模板，
+         * 老规则里带着 template 的（百度网盘那种 action=view + bdnetdisk://…）
+         * 在读入时就搬进 scheme 并把动作改成 scheme，否则界面上没有地方能编辑它。
+         */
+        fun fromJson(o: JSONObject): DispatchRule {
+            var scheme = o.optString("scheme").trim()
+            var action = o.optString("action").takeIf { it.isNotBlank() } ?: OPEN_VIEW
+            val legacyTemplate = o.optString("template").trim()
+            if (scheme.isBlank() && legacyTemplate.isNotBlank()) {
+                scheme = legacyTemplate
+                if (action == OPEN_VIEW) action = OPEN_SCHEME
+            }
+            return DispatchRule(
+                name = o.optString("name"),
+                match = o.optString("match"),
+                matchMode = o.optString("matchMode").takeIf { it.isNotBlank() } ?: MATCH_HOST,
+                target = o.optString("target"),
+                action = action,
+                activity = o.optString("activity"),
+                scheme = scheme,
+                template = "",
+                // 正则、模板这类手输字段一律去首尾空白：粘贴时多带一个空格或换行，
+                // 正则就再也匹配不上，模板里的 {1} 会静默变成空串，最后表现成
+                // 「规则明明写了、却按原链接打开」这种最难查的故障。
+                extract = o.optString("extract").trim(),
+                resolve302 = o.optBoolean("resolve302", false),
+                redistribute = o.optBoolean("redistribute", false),
+                copyAfter = o.optBoolean("copyAfter", false),
+                source = o.optString("source").takeIf { it.isNotBlank() } ?: FROM_BOTH,
+                enabled = o.optBoolean("enabled", true),
+            )
+        }
     }
 }
 

@@ -480,11 +480,29 @@ object UrlUtil {
         "(?i)(?:window\\.)?location(?:\\.href)?\\s*=\\s*[\"'](https?://[^\"']+)[\"']",
     )
 
+    /** `location.replace("https://…")`：和上一个等价，只是写法不同。 */
+    private val JS_REPLACE_LITERAL_RE = Regex(
+        "(?i)(?:window\\.)?location\\.replace\\(\\s*[\"'](https?://[^\"']+)[\"']",
+    )
+
+    /**
+     * 先把目标地址存进变量、再 `location.replace(url)` 的写法。
+     *
+     * 淘宝 m.tb.cn 就是这种：`var url = 'https://h5.m.goofish.com/item?…itemId=…'`，
+     * 之后才 `window.location.replace(url)`。只认字面量的正则全都抓不到，
+     * 于是短链展开结果还是原链接，闲鱼 / 淘宝口令永远直达不了。
+     */
+    private val JS_URL_VAR_RE = Regex(
+        "(?i)(?:var|let|const)\\s+url\\s*=\\s*[\"'](https?://[^\"']+)[\"']",
+    )
+
     /** 从 HTML 里找 meta refresh / location 跳转目标。 */
     private fun parseHtmlRedirect(html: String): String? {
         if (html.isEmpty()) return null
         META_REFRESH_RE.find(html)?.groupValues?.getOrNull(1)?.let { return it }
         JS_LOCATION_RE.find(html)?.groupValues?.getOrNull(1)?.let { return it }
+        JS_REPLACE_LITERAL_RE.find(html)?.groupValues?.getOrNull(1)?.let { return it }
+        JS_URL_VAR_RE.find(html)?.groupValues?.getOrNull(1)?.let { return it }
         return null
     }
 }

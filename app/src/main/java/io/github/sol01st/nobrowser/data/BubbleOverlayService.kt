@@ -623,7 +623,15 @@ class BubbleOverlayService : Service() {
             Thread {
                 val expanded = runCatching { UrlUtil.followRedirects(uri) }.getOrDefault(uri)
                 dbg("expand $uri -> $expanded")
-                handler.post { launch(pkg, text, expanded, rule) }
+                // 展开后重新匹配：短链本身看不出目标（m.tb.cn 既可能是淘宝商品、
+                // 也可能是闲鱼口令），沿用原规则套模板会张冠李戴。
+                val next = if (rule.redistribute && expanded != uri) {
+                    UrlUtil.matchDispatch(expanded, rules, DispatchRule.FROM_COPY) ?: rule
+                } else {
+                    rule
+                }
+                if (next.name != rule.name) dbg("redistribute ${rule.name} -> ${next.name}")
+                handler.post { launch(pkg, text, expanded, next) }
             }.apply { isDaemon = true }.start()
             return
         }

@@ -13,6 +13,7 @@ import top.yukonga.miuix.kmp.icon.extended.Settings
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
@@ -678,13 +679,24 @@ fun AppRoot() {
             }
 
             // 提示条：队列 / 时长 / 滑动消失交给官方 SnackbarHost
+            //
+            // 键盘弹起时必须让位给 IME：Activity 开了 enableEdgeToEdge（adjustResize
+            // 只缩内容、不缩窗口），Snackbar 又贴在根 Box 底部，不补偿的话
+            // 「已保存」这类提示会整条被键盘盖住，用户以为没保存成功。
+            val imePad = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
             SnackbarHost(
                 state = HintState.host,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .zIndex(2f)
-                    // 首页底栏是浮层（胶囊 + 浮动留白约 120dp），提示条要整体落在它上方
-                    .padding(bottom = if (route is Route.Root) bottomBarReservedHeight() + 76.dp else 0.dp),
+                    .padding(
+                        bottom = when {
+                            imePad > 0.dp -> imePad + 8.dp
+                            // 首页底栏是浮层（胶囊 + 浮动留白约 120dp），提示条要整体落在它上方
+                            route is Route.Root -> bottomBarReservedHeight() + 76.dp
+                            else -> 0.dp
+                        },
+                    ),
             )
         }
     }

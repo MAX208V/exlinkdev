@@ -609,9 +609,6 @@ private fun DispatchEditScreen(
     var sample by remember { mutableStateOf("") }
     // 目标应用一换就重新探测，结果很少，直接同步查
     val entries = remember(rule.target) { probeEntries(context, rule.target) }
-    var rewriteOpen by remember {
-        mutableStateOf(initial.template.isNotBlank() || initial.extract.isNotBlank())
-    }
 
     // 没有这一行，侧滑返回会直接从编辑页退到桌面
     BackHandler { onCancel() }
@@ -843,10 +840,33 @@ private fun DispatchEditScreen(
                         TextField(
                             value = rule.scheme,
                             onValueChange = { rule = rule.copy(scheme = it) },
-                            label = "Scheme 模板，如 xhsdiscover://item/{1}",
+                            label = "启动模板，如 xhsdiscover://item/{1}",
                             useLabelAsPlaceholder = true,
                             singleLine = false,
                             modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        AppText(
+                            "留空时直接把下方正则的捕获组当最终地址打开",
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        // 提取正则紧跟模板：两者是配套的（一个抓捕获组、一个回填 {1}），
+                        // 分开放会让人以为「链接重写」是另一个独立功能。
+                        TextField(
+                            value = rule.extract,
+                            onValueChange = { rule = rule.copy(extract = it) },
+                            label = "提取用正则（留空取整条链接）",
+                            useLabelAsPlaceholder = true,
+                            singleLine = false,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        AppText(
+                            "可用变量：{url} {scheme} {host} {path} {query} {1} {2}",
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                     }
                 }
@@ -886,41 +906,6 @@ private fun DispatchEditScreen(
                         )
                     },
                 )
-                GroupDivider()
-                BasicComponent(
-                    title = "链接重写",
-                    summary = if (rewriteOpen) "已展开，留空表示不改写" else "正则提取与模板拼接",
-                    endActions = { NxbArrow() },
-                    onClick = { rewriteOpen = !rewriteOpen },
-                )
-                if (rewriteOpen) {
-                    GroupDivider()
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                        TextField(
-                            value = rule.extract,
-                            onValueChange = { rule = rule.copy(extract = it) },
-                            label = "提取用正则（留空取整条链接）",
-                            useLabelAsPlaceholder = true,
-                            singleLine = false,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        TextField(
-                            value = rule.template,
-                            onValueChange = { rule = rule.copy(template = it) },
-                            label = "重写模板，如 {url} 或 https://x/{1}",
-                            useLabelAsPlaceholder = true,
-                            singleLine = false,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        AppText(
-                            "可用变量：{url} {scheme} {host} {path} {query} {1} {2}",
-                            fontSize = 12.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    }
-                }
             }
 
             SmallTitle("保存前自检")
