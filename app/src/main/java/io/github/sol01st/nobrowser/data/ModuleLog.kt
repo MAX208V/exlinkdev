@@ -44,6 +44,9 @@ data class ModuleLogEntry(
     /** 复制直达的记录（由气泡服务写，不走 logcat）。 */
     val isDirect: Boolean get() = kind == "direct"
 
+    /** 复制直达里真正把目标应用拉起来的那条，列表里和「拦截」一样标成主色。 */
+    val isDirectOk: Boolean get() = isDirect && result == "ok"
+
     val shortCaller: String get() = caller?.substringAfterLast('.') ?: "-"
 
     val shortTarget: String get() = target?.substringAfterLast('.') ?: "-"

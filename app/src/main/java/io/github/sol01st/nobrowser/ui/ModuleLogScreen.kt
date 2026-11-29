@@ -374,7 +374,7 @@ fun ModuleLogScreen(onBack: () -> Unit) {
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                val accent = if (entry.intercepted) {
+                                val accent = if (entry.intercepted || entry.isDirectOk) {
                                     MiuixTheme.colorScheme.primary
                                 } else {
                                     MiuixTheme.colorScheme.onSurfaceVariantSummary
