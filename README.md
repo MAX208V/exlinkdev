@@ -51,7 +51,7 @@
 
 ## 致谢
 
-- 拦截规则与整体思路：[xloger/ExLink](https://github.com/xloger/ExLink)
+- 拦截规则与原始思路：[xloger/ExLink](https://github.com/xloger/ExLink)
 - 剪贴板规则与模板思路：[1812z/HyperCopy](https://github.com/1812z/HyperCopy)
 - 模块框架：[libxposed/api](https://github.com/libxposed/api)
 - 界面组件：[compose-miuix-ui/miux](https://github.com/compose-miuix-ui/miux)
