@@ -34,8 +34,13 @@ fun RestoreDialog(
     onDismiss: () -> Unit,
     onConfirm: (Set<RestoreGroup>) -> Unit,
 ) {
-    val checked = remember { mutableStateMapOf<RestoreGroup, Boolean>() }
-    RestoreGroup.entries.forEach { checked[it] = true }
+    // 初始化必须写在 remember 的工厂里。放在组合体中会因为下面读取 checked（算 allChecked、
+    // 渲染开关）而在每次重组时被重新赋成 true —— 表现就是「开关点了没反应、立刻弹回去」。
+    val checked = remember {
+        mutableStateMapOf<RestoreGroup, Boolean>().apply {
+            RestoreGroup.entries.forEach { put(it, true) }
+        }
+    }
     /** 全勾＝整包覆盖：这不是「只补几块」，而是把本机现有配置整体换掉，文案必须点明。 */
     val allChecked = checked.values.all { it }
     val warnColor = if (LocalDarkTheme.current) Color(0xFFFF6B60) else Color(0xFFD93A32)
