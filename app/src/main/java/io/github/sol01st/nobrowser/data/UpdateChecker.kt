@@ -11,7 +11,7 @@ import java.net.URL
  */
 object UpdateChecker {
 
-    private const val OWNER_REPO = "SoL01St/exlindev"
+    private const val OWNER_REPO = "SoL01St/exlinkdev"
     private const val API = "https://api.github.com/repos/$OWNER_REPO/releases/latest"
     const val RELEASES_PAGE = "https://github.com/$OWNER_REPO/releases"
 

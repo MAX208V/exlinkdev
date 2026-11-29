@@ -163,8 +163,8 @@ fun AboutScreen(onBack: () -> Unit) {
                     GroupDivider(startIndent = 16.dp)
                     BasicComponent(
                         title = "GitHub 仓库",
-                        summary = "SoL01St/exlindev",
-                        onClick = { openUrl("https://github.com/SoL01St/exlindev") },
+                        summary = "SoL01St/exlinkdev",
+                        onClick = { openUrl("https://github.com/SoL01St/exlinkdev") },
                     )
                 }
             }

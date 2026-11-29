@@ -44,7 +44,7 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/SoL01St/exlindev/releases) 下载 APK 安装
+1. 从 [Releases](https://github.com/SoL01St/exlinkdev/releases) 下载 APK 安装
 2. 在 LSPosed 中启用本模块，勾选所需应用作用域
 3. 在模块内打开对应应用的接管开关
 4. 只想某个应用触发复制直达气泡，取消「系统框架」作用域，勾选需要弹出的应用
