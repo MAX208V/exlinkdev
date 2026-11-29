@@ -455,10 +455,6 @@ internal object HookEngine {
                 return
             }
 
-            if (rule.copyAfter && rule.action != DispatchRule.OPEN_COPY) {
-                copyToClipboard(activity, url)
-            }
-
             i("dispatch action=${rule.action} pkg=$pkg url=$url")
             var started = startExternalDirect(activity, intent)
             if (!started) {
@@ -491,7 +487,7 @@ internal object HookEngine {
     private fun copyToClipboard(context: Context, text: String) {
         runCatching {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            // 标记成「自己写的」：不然 OPEN_COPY / copyAfter 写进去的链接会被复制链路再抓一次，弹第二次气泡
+            // 标记成「自己写的」：不然 OPEN_COPY 写进去的链接会被复制链路再抓一次，弹第二次气泡
             CopyDirectHook.selfWrite {
                 cm.setPrimaryClip(android.content.ClipData.newPlainText("link", text))
             }

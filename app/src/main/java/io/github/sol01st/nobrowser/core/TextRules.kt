@@ -13,7 +13,7 @@ import org.json.JSONObject
  * 段含义：`匹配内容 | 目标 | [启动模板] | [附加项…]`
  *
  * - 目标可以写包名（带点的），也可以写应用名；应用名重名时把候选交回界面让用户选
- * - 附加项是若干 `k=v`，或者无值开关：`302` `redistribute` `copyAfter` `off`
+ * - 附加项是若干 `k=v`，或者无值开关：`302` `redistribute` `off`
  * - 支持的 k：`name` `mode` `extract` `action` `source` `activity` `template`
  *
  * 整段 JSON 也认（含单条对象），交给 [RulesCodec.parseLoose]。导出时如果某条规则
@@ -132,7 +132,8 @@ object TextRules {
                 "template" -> rule = rule.copy(template = value)
                 "302" -> rule = rule.copy(resolve302 = true)
                 "redistribute" -> rule = rule.copy(redistribute = true)
-                "copyafter" -> rule = rule.copy(copyAfter = true)
+                // 旧字段：功能已移除，读到就忽略，避免老文本导入直接报「看不懂的附加项」
+                "copyafter" -> Unit
                 "pinned" -> rule = rule.copy(pinned = true)
                 "off" -> rule = rule.copy(enabled = false)
                 else -> return Line(no, error = "看不懂的附加项「$item」")
@@ -215,7 +216,6 @@ object TextRules {
         if (rule.activity.isNotBlank()) parts += "activity=${rule.activity}"
         if (rule.resolve302) parts += "302"
         if (rule.redistribute) parts += "redistribute"
-        if (rule.copyAfter) parts += "copyAfter"
         if (rule.pinned) parts += "pinned"
         if (!rule.enabled) parts += "off"
         return parts.joinToString(" | ")

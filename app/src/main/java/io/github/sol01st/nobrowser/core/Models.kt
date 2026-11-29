@@ -164,8 +164,6 @@ data class DispatchRule(
     var resolve302: Boolean = false,
     /** 展开后按新链接再匹配一次（只判断一次，防循环）。 */
     var redistribute: Boolean = false,
-    /** 打开后把最终链接放进剪贴板。 */
-    var copyAfter: Boolean = false,
     /** 触发来源，见 FROM_* 常量。 */
     var source: String = FROM_BOTH,
     var enabled: Boolean = true,
@@ -190,7 +188,6 @@ data class DispatchRule(
         put("extract", extract)
         put("resolve302", resolve302)
         put("redistribute", redistribute)
-        put("copyAfter", copyAfter)
         put("source", source)
         put("enabled", enabled)
         put("pinned", pinned)
@@ -266,7 +263,6 @@ data class DispatchRule(
                 extract = o.optString("extract").trim(),
                 resolve302 = o.optBoolean("resolve302", false),
                 redistribute = o.optBoolean("redistribute", false),
-                copyAfter = o.optBoolean("copyAfter", false),
                 source = o.optString("source").takeIf { it.isNotBlank() } ?: FROM_BOTH,
                 enabled = o.optBoolean("enabled", true),
                 pinned = o.optBoolean("pinned", false),
