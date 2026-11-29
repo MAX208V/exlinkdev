@@ -22,6 +22,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -48,6 +49,10 @@ class BubbleOverlayService : Service() {
     private var bubble: View? = null
     private var params: WindowManager.LayoutParams? = null
     private var hideRunnable: Runnable? = null
+    /** 入场动画的三条 animator：用户在动画没跑完时就按下，得先把它们收尾再给按压反馈。 */
+    private var introAnims: List<android.animation.Animator> = emptyList()
+    /** 正在淡出的旧气泡：给下一次 show 兜底，避免它没来得及 removeView 就漏在窗口上。 */
+    private var fading: View? = null
     /** 点击后正在发启动请求：期间气泡保持可见（系统据此放行），同时挡住重复点击。 */
     private var opening = false
 
@@ -96,6 +101,9 @@ class BubbleOverlayService : Service() {
 
     override fun onDestroy() {
         removeBubble()
+        // 正在淡出的那份不等动画了：服务都要销毁，留着就是漏在窗口上
+        fading?.let { runCatching { windowManager.removeView(it) } }
+        fading = null
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -223,24 +231,43 @@ class BubbleOverlayService : Service() {
         runCatching { windowManager.addView(row, lp) }.onSuccess {
             bubble = row
             params = lp
-            // 弹出动画：对标官方气泡，从下方轻微上浮 + 由 0.88 放到 1 + 淡入
-            val rise = 12 * density
+            // 弹出动画分轨：透明度先浮出，缩放带一点过冲再落回 1，位移最后收尾。
+            // 三条各自用 ObjectAnimator —— ViewPropertyAnimator 是单实例，同一次调用里
+            // 所有属性共享时长与插值器，想给 alpha 与 scale 不同时长就只能分开跑。
+            // 时长偏慢一档（160 / 400 / 360）：太快会显得「啪一下跳出来」，慢一点才有浮起感。
+            val rise = 14 * density
             row.alpha = 0f
-            row.scaleX = 0.88f
-            row.scaleY = 0.88f
+            row.scaleX = 0.9f
+            row.scaleY = 0.9f
             row.translationY = rise
-            row.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .translationY(0f)
-                .setDuration(220)
-                .setInterpolator(DecelerateInterpolator(1.8f))
-                .start()
+            introAnims = listOf(
+                android.animation.ObjectAnimator.ofFloat(row, View.ALPHA, 0f, 1f).apply {
+                    duration = 160L
+                    interpolator = DecelerateInterpolator(1.3f)
+                    start()
+                },
+                android.animation.ObjectAnimator.ofPropertyValuesHolder(
+                    row,
+                    android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, 0.9f, 1f),
+                    android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.9f, 1f),
+                ).apply {
+                    duration = 400L
+                    // 时长变长后同样的 tension 过冲会更明显，稍降一点
+                    interpolator = OvershootInterpolator(1.08f)
+                    start()
+                },
+                android.animation.ObjectAnimator.ofFloat(row, View.TRANSLATION_Y, rise, 0f).apply {
+                    duration = 360L
+                    interpolator = DecelerateInterpolator(1.5f)
+                    start()
+                },
+            )
             // 先按当前输入法高度夹一次，之后气泡存活期间持续跟随键盘的弹出 / 收起
             row.post { clampAboveIme() }
             startImeWatch()
-            hideRunnable = Runnable { removeBubble() }.also { handler.postDelayed(it, SHOW_MILLIS) }
+            hideRunnable = Runnable { removeBubble(animated = true) }.also {
+                handler.postDelayed(it, SHOW_MILLIS)
+            }
             // 复制一次就能在「日志」里看到完整判定：命中哪条规则、识别出什么链接、
             // 302 展开后是什么、最终要启动什么。用户报「不跳转」时让他把这几行发过来即可。
             dbg("show pkg=$pkg label=$label y=${lp.y} w=${row.width} text=${url.take(100)}")
@@ -372,13 +399,63 @@ class BubbleOverlayService : Service() {
         lastIme = 0
     }
 
-    private fun removeBubble() {
+    /** 入场动画没跑完就被按住：立刻落到终态，否则 ObjectAnimator 每帧把缩放写回去，按压看不出。 */
+    private fun settleIntro(view: View) {
+        if (introAnims.isEmpty()) return
+        introAnims.forEach { runCatching { it.cancel() } }
+        introAnims = emptyList()
+        view.alpha = 1f
+        view.scaleX = 1f
+        view.scaleY = 1f
+        view.translationY = 0f
+    }
+
+    /**
+     * 收起气泡。
+     *
+     * [animated] = true 时先做 130ms 的淡出 + 微缩 + 上浮，再真正 removeView；超时、被新一次复制
+     * 顶替、点击跳转后的收尾都走这条，避免「啪一下没了」。滑走（flyOut）与 service 销毁仍用
+     * 瞬间移除：前者动画里已经把 alpha 打到 0，后者不能等动画。
+     */
+    private fun removeBubble(animated: Boolean = false) {
         stopImeWatch()
         hideRunnable?.let { handler.removeCallbacks(it) }
         hideRunnable = null
-        bubble?.let { runCatching { windowManager.removeView(it) } }
+        introAnims.forEach { runCatching { it.cancel() } }
+        introAnims = emptyList()
+        val view = bubble
         bubble = null
         params = null
+        if (view == null) return
+        if (!animated) {
+            runCatching { windowManager.removeView(view) }
+            return
+        }
+        // 上一次的淡出还没走完就来了新的：直接把它清掉，别在窗口上留两份
+        fading?.let { runCatching { windowManager.removeView(it) } }
+        fading = view
+        val density = resources.displayMetrics.density
+        android.animation.ObjectAnimator.ofPropertyValuesHolder(
+            view,
+            android.animation.PropertyValuesHolder.ofFloat(View.ALPHA, view.alpha, 0f),
+            android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, view.scaleX, view.scaleX * 0.94f),
+            android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, view.scaleY, view.scaleY * 0.94f),
+            android.animation.PropertyValuesHolder.ofFloat(
+                View.TRANSLATION_Y,
+                view.translationY,
+                view.translationY - 6 * density,
+            ),
+        ).apply {
+            duration = 180L
+            interpolator = DecelerateInterpolator(1.3f)
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    runCatching { windowManager.removeView(view) }
+                    if (fading === view) fading = null
+                }
+            })
+            start()
+        }
     }
 
     /**
@@ -410,6 +487,16 @@ class BubbleOverlayService : Service() {
                     armed = false
                     dragging = false
                     swiping = false
+                    // 按下去给一点回缩，松手弹回：官方气泡按下也有同样的反馈。
+                    // 注意只动 scaleX/scaleY，别碰 isPressed —— dispatchTouchEvent 先跑
+                    // OnTouchListener、再跑 onTouchEvent，提前清掉 PFLAG_PRESSED 会吃掉 onClick。
+                    settleIntro(view)
+                    view.animate()
+                        .scaleX(0.96f)
+                        .scaleY(0.96f)
+                        .setDuration(110)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
                     val runnable = Runnable {
                         armed = true
                         // 进入拖动状态给一次长按反馈，免得用户不知道抓住了
@@ -462,6 +549,13 @@ class BubbleOverlayService : Service() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     arm?.let { view.removeCallbacks(it) }
                     armed = false
+                    // 松开就弹回原大小（滑走分支里随后会把 alpha 打到 0，这里不影响）
+                    view.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(180)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
                     when {
                         swiping -> {
                             swiping = false
@@ -613,7 +707,8 @@ class BubbleOverlayService : Service() {
         // （logcat: Abort background activity starts / result code=102）。隐藏改到 launch 之后。
         if (opening) return
         opening = true
-        bubble?.let { runCatching { it.alpha = 0.55f } }
+        // 点击已经生效的提示：淡到 55%（原来是直接赋值，视觉上是一跳）
+        bubble?.let { view -> view.animate().alpha(0.55f).setDuration(160).start() }
         // 顺手停掉「到点自动消失」的计时：这次点击可能要先联网展开短链（0.4~1 秒，网络差时更久），
         // 计时器要是中途把气泡收了，展开完再发启动请求时就又变成「纯后台」，前功尽弃。
         hideRunnable?.let { handler.removeCallbacks(it) }
@@ -660,7 +755,7 @@ class BubbleOverlayService : Service() {
         } finally {
             handler.postDelayed({
                 opening = false
-                removeBubble()
+                removeBubble(animated = true)
             }, 400L)
         }
     }
