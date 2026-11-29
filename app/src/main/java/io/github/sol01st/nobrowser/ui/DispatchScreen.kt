@@ -457,7 +457,16 @@ fun DispatchScreen(
      */
     fun importOrdered(list: List<DispatchRule>): MutableList<DispatchRule> {
         val prefs = if (sortPrefs.empty) sortPrefs.copy(name = true) else sortPrefs
-        return list.sortedWith(dispatchComparator(prefs, names)).toMutableList()
+        val cmp = dispatchComparator(prefs, names)
+        // 以导入前的条数为分界：前段是已有规则（同名被覆盖，顺序不变），后段才是这次新增的。
+        // 只给新增的找插入点，已有规则一条都不挪——直接整表排序会把用户手动拖的顺序冲掉。
+        val keep = minOf(rules.size, list.size)
+        val out = list.take(keep).toMutableList()
+        list.drop(keep).forEach { rule ->
+            val at = out.indexOfFirst { cmp.compare(rule, it) < 0 }
+            out.add(if (at < 0) out.size else at, rule)
+        }
+        return out
     }
 
     /** 提示条里说明这次按什么排的。 */
@@ -688,7 +697,7 @@ fun DispatchScreen(
                 cloudOpen = false
                 val off = adjusted.count { !it.enabled }
                 val tail = if (off > 0) "，$off 条目标应用未安装已关闭" else ""
-                HintState.show("新增 ${result.added} 条，覆盖 ${result.updated} 条$tail，已按${sortLabel()}排序")
+                HintState.show("新增 ${result.added} 条，覆盖 ${result.updated} 条$tail，新增的按${sortLabel()}插入")
             },
         )
     }
@@ -702,7 +711,7 @@ fun DispatchScreen(
             onApply = { list, added, updated ->
                 commit(importOrdered(list))
                 pasteOpen = false
-                HintState.show("新增 $added 条，覆盖 $updated 条，已按${sortLabel()}排序")
+                HintState.show("新增 $added 条，覆盖 $updated 条，新增的按${sortLabel()}插入")
             },
         )
     }
