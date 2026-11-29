@@ -3,4 +3,4 @@ name=不用内置浏览器打开
 version=5.0.5
 versionCode=37
 author=大肥鱼
-description=点击应用内链接选择是否用内置浏览器打开
+description=点击和复制链接可选择系统浏览器打开或直达跳转目标应用

@@ -2,4 +2,4 @@ minApiVersion=102
 targetApiVersion=102
 staticScope=false
 autoHotReload=false
-description=点击应用内链接选择是否用内置浏览器打开
+description=点击和复制链接可选择系统浏览器打开或直达跳转目标应用
