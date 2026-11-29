@@ -56,7 +56,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 粘贴导入。
  *
  * 三种输入都认：整段 JSON（含单条对象）、`{"dispatch":[…]}`、以及一行一条的纯文本。
- * 解析完先给预览，写清楚哪条是新增、哪条会覆盖、哪条目标应用没装，
+ * 解析完先给预览，写清楚哪条是新增、哪条本地已经有了会被跳过、哪条目标应用没装，
  * 确认后才真正落盘，避免粘错一段把规则搞乱。
  */
 @Composable
@@ -65,6 +65,7 @@ internal fun DispatchPasteDialog(
     names: Map<String, String>,
     labels: Map<String, List<String>>,
     onDismiss: () -> Unit,
+    /** 回调：最终列表、新增条数、因已存在而跳过的条数。 */
     onApply: (List<DispatchRule>, Int, Int) -> Unit,
 ) {
     val context = LocalContext.current
@@ -83,14 +84,16 @@ internal fun DispatchPasteDialog(
     }.orEmpty()
 
     val localKeys = remember(rules) { rules.map { RuleMerge.dispatchKey(it) }.toSet() }
-    val merged = remember(effective, rules) { RuleMerge.mergeDispatch(rules, effective) }
+    val merged = remember(effective, rules) {
+        RuleMerge.mergeDispatch(rules, effective, appendOnly = true)
+    }
 
     fun apply() {
         // 只按安装情况校正「这次导入的」条目，本地已有规则不动
         val adjusted = RuleInstaller.adjust(context, effective)
-        val result = RuleMerge.mergeDispatch(rules, adjusted)
+        val result = RuleMerge.mergeDispatch(rules, adjusted, appendOnly = true)
         val named = uniqueImportNames(rules, result.list, names)
-        onApply(named, result.added, result.updated)
+        onApply(named, result.added, result.skipped)
     }
 
     /** 重名时按编辑页那套规则补（1）（2），只动这次新增的条目。 */
@@ -183,7 +186,7 @@ internal fun DispatchPasteDialog(
         val badLines = result.errors.size
         val waiting = result.ambiguous.count { chosen[it.lineNo] == null }
         AppText(
-            "识别到 ${effective.size} 条 · 新增 ${merged.added}、覆盖 ${merged.updated}" +
+            "识别到 ${effective.size} 条 · 新增 ${merged.added}、跳过 ${merged.skipped}" +
                 when {
                     badLines > 0 -> " · $badLines 行有问题"
                     waiting > 0 -> " · $waiting 条待选应用"
@@ -208,7 +211,7 @@ internal fun DispatchPasteDialog(
                     line.candidates.isNotEmpty() && pkg.isBlank() -> "选择应用"
                     pkg.isNotBlank() && names[pkg] == null -> "未安装"
                     pkg.isNotBlank() &&
-                        RuleMerge.dispatchKey(rule!!.copy(target = pkg)) in localKeys -> "覆盖"
+                        RuleMerge.dispatchKey(rule!!.copy(target = pkg)) in localKeys -> "已存在"
                     else -> "新增"
                 }
                 val tone = when (tag) {
@@ -483,7 +486,7 @@ private fun copyText(context: Context, text: String) {
 }
 
 /**
- * 导入时的名称去重：和编辑页保存一致，重名就在后面补（1）（2）…
+ * 导入时的名称去重：重名就在后面补 ①②③…⑩（和 [RuleMerge.uniqueName] 同一套规则）
  *
  * 只处理「新增」的条目（合并结果里排在本地规则后面那一段），
  * 覆盖的条目保持原样，免得一次导入把用户自己分清的名字改掉。
@@ -493,18 +496,13 @@ internal fun uniqueImportNames(
     merged: MutableList<DispatchRule>,
     names: Map<String, String>,
 ): MutableList<DispatchRule> {
-    val taken = local.map { it.name.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+    val taken = merged.take(local.size).map { it.name.trim() }.filter { it.isNotEmpty() }.toMutableSet()
     for (i in local.size until merged.size) {
         val rule = merged[i]
         val base = rule.name.trim().ifBlank { names[rule.target] ?: rule.target }
-        var result = base
-        var n = 1
-        while (result in taken) {
-            result = "$base（$n）"
-            n++
-        }
-        taken += result
-        merged[i] = rule.copy(name = result)
+        val finalName = RuleMerge.uniqueName(base, taken)
+        taken += finalName
+        merged[i] = rule.copy(name = finalName)
     }
     return merged
 }

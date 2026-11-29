@@ -36,6 +36,8 @@ object SnapshotApply {
         val appUpdated: Int,
         val ruleAdded: Int,
         val ruleUpdated: Int,
+        /** 已存在、按「只新增不覆盖」跳过掉的直达规则条数。 */
+        val ruleSkipped: Int,
     )
 
     /**
@@ -50,12 +52,17 @@ object SnapshotApply {
         parsedDispatch: List<DispatchRule> = emptyList(),
     ): AppliedRules {
         val apps = RuleMerge.mergeApps(store.load(), parsedApps)
-        val rules = RuleMerge.mergeDispatch(store.loadDispatch(), parsedDispatch)
+        // 恢复语义是「只新增」：本机后来配的规则不能被一份旧备份改掉，
+        // 同名的自动补圈号，两条都在。
+        val rules = RuleMerge.mergeDispatch(store.loadDispatch(), parsedDispatch, appendOnly = true)
         // 顺序不能反：save() 内部用 loadDispatch() 组整份配置，
         // 先 save 再 saveDispatch 会把刚合并的直达规则写回旧值。
         store.saveDispatch(rules.list)
         store.save(apps.list)
-        return AppliedRules(apps.list, apps.added, apps.updated, rules.added, rules.updated)
+        return AppliedRules(
+            apps.list, apps.added, apps.updated,
+            rules.added, rules.updated, rules.skipped,
+        )
     }
 
     /** 让 Xposed 侧立刻看到新配置；阻塞，必须在 IO 线程调用。 */

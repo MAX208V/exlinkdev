@@ -3,6 +3,7 @@ package io.github.sol01st.nobrowser.data
 import android.content.Context
 import io.github.sol01st.nobrowser.BuildConfig
 import io.github.sol01st.nobrowser.core.Constants
+import io.github.sol01st.nobrowser.core.RuleMerge
 import io.github.sol01st.nobrowser.core.RulesCodec
 import org.json.JSONArray
 import org.json.JSONObject
@@ -201,7 +202,14 @@ object FullBackup {
             RulesCodec.decode(currentRules)
         }
         val dispatch = if (RestoreGroup.DISPATCH in groups) {
-            RulesCodec.decodeDispatch(snapRules)
+            // 只新增不覆盖：备份里的直达规则并进本机，本机已有的（同目标 + 同匹配）原样保留；
+            // 名字撞车的由 RuleMerge 自动补 ①②③，两条都留得住。
+            // 整包「全部恢复」不走这里——那条路语义就是回到备份那一刻，仍然整体覆盖。
+            RuleMerge.mergeDispatch(
+                RulesCodec.decodeDispatch(currentRules),
+                RulesCodec.decodeDispatch(snapRules),
+                appendOnly = true,
+            ).list
         } else {
             RulesCodec.decodeDispatch(currentRules)
         }

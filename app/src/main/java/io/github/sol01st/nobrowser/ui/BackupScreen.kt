@@ -525,7 +525,7 @@ fun BackupScreen(
         SimpleDialog(
             title = "导入规则",
             text = "文件里有 ${parsed.size} 个应用规则、${pendingDispatch.size} 条直达规则；" +
-                "重复的覆盖，不重复的新增。",
+                "应用规则按包名合并；直达规则只新增不覆盖，重名的自动补 ①②③。",
             confirmText = "导入",
             onDismiss = {
                 pendingApps = null
@@ -539,7 +539,7 @@ fun BackupScreen(
                 reloadStates()
                 toast(
                     "新增 ${applied.appAdded} 个应用、${applied.ruleAdded} 条直达规则，" +
-                        "覆盖 ${applied.appUpdated + applied.ruleUpdated} 条",
+                        "跳过 ${applied.ruleSkipped} 条已存在",
                 )
             },
         )

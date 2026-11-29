@@ -45,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -100,8 +101,7 @@ import io.github.sol01st.nobrowser.core.RuleMerge
 import io.github.sol01st.nobrowser.core.TextRules
 import io.github.sol01st.nobrowser.core.UrlUtil
 import io.github.sol01st.nobrowser.data.CloudRules
-import io.github.sol01st.nobrowser.data.OFFICIAL_PACKS
-import io.github.sol01st.nobrowser.data.officialUrl
+import io.github.sol01st.nobrowser.data.fetchOfficial
 import io.github.sol01st.nobrowser.data.RuleInstaller
 import io.github.sol01st.nobrowser.data.InstalledApps
 import io.github.sol01st.nobrowser.data.RuleStore
@@ -671,7 +671,7 @@ fun DispatchScreen(
             Spacer(Modifier.height(10.dp))
             BasicComponent(
                 title = "从云端仓库恢复",
-                summary = "填入仓库地址，批量获取",
+                summary = "打开即拉官方仓库，逐条勾选导入",
                 onClick = {
                     menuOpen = false
                     cloudOpen = true
@@ -707,14 +707,14 @@ fun DispatchScreen(
             current = rules,
             onDismiss = { cloudOpen = false },
             onImport = { imported ->
-                // 重复的覆盖、不重复的新增：以前是直接往后追加，同一份仓库拉两次就出现两条一样的规则
+                // 只新增不覆盖：本地已有的同一条规则原样保留，仓库里改过的会作为新条目加进来（名称自动补圈号）
                 val adjusted = RuleInstaller.adjust(context, imported)
-                val result = RuleMerge.mergeDispatch(rules, adjusted)
+                val result = RuleMerge.mergeDispatch(rules, adjusted, appendOnly = true)
                 commit(importOrdered(uniqueImportNames(rules, result.list, names)))
                 cloudOpen = false
                 val off = adjusted.count { !it.enabled }
                 val tail = if (off > 0) "，$off 条目标应用未安装已关闭" else ""
-                HintState.show("新增 ${result.added} 条，覆盖 ${result.updated} 条$tail，新增的按${sortLabel()}插入")
+                HintState.show("新增 ${result.added} 条，跳过 ${result.skipped} 条已存在$tail，新增的按${sortLabel()}插入")
             },
         )
     }
@@ -725,10 +725,10 @@ fun DispatchScreen(
             names = names,
             labels = labels,
             onDismiss = { pasteOpen = false },
-            onApply = { list, added, updated ->
+            onApply = { list, added, skipped ->
                 commit(importOrdered(list))
                 pasteOpen = false
-                HintState.show("新增 $added 条，覆盖 $updated 条，新增的按${sortLabel()}插入")
+                HintState.show("新增 $added 条，跳过 $skipped 条已存在，新增的按${sortLabel()}插入")
             },
         )
     }
@@ -1525,17 +1525,6 @@ private fun DispatchEditScreen(
                         )
                     },
                 )
-                GroupDivider()
-                BasicComponent(
-                    title = "跳转后复制链接",
-                    summary = "启动目标应用的同时把链接写入剪贴板",
-                    endActions = {
-                        Switch(
-                            checked = rule.copyAfter,
-                            onCheckedChange = { rule = rule.copy(copyAfter = it) },
-                        )
-                    },
-                )
             }
 
             SmallTitle("保存前自检")
@@ -1771,9 +1760,8 @@ private fun AppPickerDialog(
 /**
  * 云端规则导入。
  *
- * 官方仓库的包名清单写死在 [OFFICIAL_PACKS] 里：少一次 index 请求，
- * 仓库挂了也能把包列出来。自定义地址仍然接受任意返回 JSON 的 URL
- * （GitHub raw、jsDelivr、自建服务器都行）。
+ * 打开对话框就自动拉官方仓库，列表里逐条预览、逐条勾选，默认全选。
+ * 手填地址降级成次要入口：官方主源和镜像都连不上、或者要拉别人的私有 JSON 时才展开。
  */
 @Composable
 private fun CloudImportDialog(
@@ -1782,41 +1770,45 @@ private fun CloudImportDialog(
     onImport: (List<DispatchRule>) -> Unit,
 ) {
     val context = LocalContext.current
-    var address by remember { mutableStateOf("") }
+    var custom by remember { mutableStateOf("") }
+    var editingAddress by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var fetched by remember { mutableStateOf<List<DispatchRule>>(emptyList()) }
-    var picked by remember { mutableStateOf<String?>(null) }
+    var checked by remember { mutableStateOf<List<Boolean>>(emptyList()) }
     var added by remember { mutableStateOf(0) }
-    var updated by remember { mutableStateOf(0) }
+    var skipped by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    fun load(raw: String) {
+    fun load() {
         if (busy) return
-        val url = raw.trim()
-        if (url.isEmpty()) {
-            message = "先选一个规则包，或填一个 JSON 地址"
-            return
-        }
         busy = true
         message = null
         fetched = emptyList()
+        checked = emptyList()
         added = 0
-        updated = 0
+        skipped = 0
         scope.launch {
-            val result = runCatching { withContext(Dispatchers.IO) { CloudRules.fetch(url) } }
+            val url = custom.trim()
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    if (url.isEmpty()) fetchOfficial() else CloudRules.fetch(url) to "自定义地址"
+                }
+            }
             busy = false
-            result.onSuccess { list ->
+            result.onSuccess { pair ->
+                val (list, source) = pair
                 // 差异必须按导入时同样的预处理 + 同样的合并规则算，否则数字和实际导入对不上
                 val adjusted = RuleInstaller.adjust(context, list)
-                val merged = RuleMerge.mergeDispatch(current, adjusted)
+                val merged = RuleMerge.mergeDispatch(current, adjusted, appendOnly = true)
                 fetched = list
+                checked = list.map { true }
                 added = merged.added
-                updated = merged.updated
+                skipped = merged.skipped
                 message = when {
                     list.isEmpty() -> "远端 0 条：没有解析到有效规则"
-                    added == 0 && updated == 0 -> "远端 ${list.size} 条，和本地完全一致"
-                    else -> "远端 ${list.size} 条 · 新增 $added · 覆盖 $updated"
+                    added == 0 -> "$source · ${list.size} 条，本地都有，导入不会新增"
+                    else -> "$source · ${list.size} 条 · 可新增 $added · 已存在 $skipped"
                 }
             }.onFailure {
                 message = "获取失败：${it.message ?: it.javaClass.simpleName}"
@@ -1824,108 +1816,130 @@ private fun CloudImportDialog(
         }
     }
 
+    LaunchedEffect(Unit) { load() }
+
+    val picked = fetched.filterIndexed { i, _ -> checked.getOrElse(i) { false } }
+    val allOn = checked.isNotEmpty() && checked.all { it }
+
     AppDialog(onDismiss) {
         AppText("从云端仓库恢复", fontSize = 18.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(6.dp))
         AppText(
-            "选官方规则包，或填一个返回 JSON 的地址",
+            if (busy) "正在获取官方仓库…" else "逐条预览，勾选后合并导入",
             fontSize = 12.sp,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
-        Spacer(Modifier.height(12.dp))
-        AppText("使用官方仓库", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OFFICIAL_PACKS.forEach { pack ->
-                PackChip(
-                    text = pack.label,
-                    selected = picked == pack.label,
-                    onClick = {
-                        picked = pack.label
-                        address = officialUrl(pack.file)
-                        load(address)
-                    },
+        message?.let {
+            Spacer(Modifier.height(6.dp))
+            AppText(it, fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        }
+
+        if (fetched.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                AppText(
+                    if (allOn) "全不选" else "全选",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { checked = fetched.map { !allOn } }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+                AppText(
+                    "已选 ${picked.size}/${fetched.size}",
+                    fontSize = 13.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
             }
-        }
-        Spacer(Modifier.height(10.dp))
-        TextField(
-            value = address,
-            onValueChange = {
-                address = it
-                picked = null
-                message = null
-                fetched = emptyList()
-            },
-            label = "https://…/rules.json",
-            useLabelAsPlaceholder = true,
-            singleLine = false,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        message?.let {
-            Spacer(Modifier.height(10.dp))
-            AppText(it, fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-        }
-        if (fetched.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            LazyColumn(Modifier.heightIn(max = 240.dp)) {
-                items(fetched, key = { it.target + it.match }) { rule ->
-                    BasicComponent(
-                        title = rule.name.ifBlank { rule.target },
-                        summary = "${matchLabel(rule.matchMode)} ${matchSummary(rule.match)} · " +
-                            actionLabel(rule.action),
-                        startAction = { AppIcon(rule.target, size = 32.dp) },
-                    )
+            LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                itemsIndexed(fetched) { i, rule ->
+                    val on = checked.getOrElse(i) { false }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                checked = checked.toMutableList().also { it[i] = !on }
+                            }
+                            .padding(vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            state = if (on) ToggleableState.On else ToggleableState.Off,
+                            onClick = {
+                                checked = checked.toMutableList().also { it[i] = !on }
+                            },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        AppIcon(rule.target, size = 26.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            AppText(
+                                rule.name.ifBlank { rule.target },
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                            )
+                            AppText(
+                                "${matchLabel(rule.matchMode)} " +
+                                    "${matchSummary(rule.match)} · ${actionLabel(rule.action)}" +
+                                    if (rule.enabled) "" else " · 默认关闭",
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
                 }
             }
         }
+
+        Spacer(Modifier.height(6.dp))
+        AppText(
+            if (editingAddress) "收起" else "填写其他地址",
+            fontSize = 12.sp,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { editingAddress = !editingAddress }
+                .padding(vertical = 6.dp),
+        )
+        if (editingAddress) {
+            Spacer(Modifier.height(4.dp))
+            TextField(
+                value = custom,
+                onValueChange = { custom = it },
+                label = "https://…/rules.json（留空用官方仓库）",
+                useLabelAsPlaceholder = true,
+                singleLine = false,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
         Spacer(Modifier.height(12.dp))
         DialogActions {
-            if (fetched.isEmpty()) {
-                DialogAction("关闭", onClick = onDismiss)
-                DialogAction(
-                    if (busy) "获取中…" else "检查更新",
-                    primary = true,
-                    onClick = { load(address) },
-                )
-            } else {
-                DialogAction("重新检查", onClick = { load(address) })
-                DialogAction(
-                    "导入 ${fetched.size} 条",
-                    primary = true,
-                    onClick = { onImport(fetched) },
-                )
-            }
+            DialogAction("取消", onClick = onDismiss)
+            DialogAction(
+                when {
+                    busy -> "获取中…"
+                    fetched.isEmpty() -> "重试"
+                    else -> "导入 ${picked.size} 条"
+                },
+                primary = true,
+                onClick = {
+                    when {
+                        busy -> Unit
+                        fetched.isEmpty() -> load()
+                        picked.isEmpty() -> HintState.show("先勾选要导入的规则")
+                        else -> onImport(picked)
+                    }
+                },
+            )
         }
-    }
-}
-
-/** 官方规则包的小胶囊按钮。 */
-@Composable
-private fun PackChip(text: String, selected: Boolean, onClick: () -> Unit) {
-    val fill = when {
-        selected -> MiuixTheme.colorScheme.primary
-        LocalDarkTheme.current -> Color.White.copy(alpha = 0.08f)
-        else -> Color.Black.copy(alpha = 0.06f)
-    }
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(fill)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        AppText(
-            text,
-            fontSize = 13.sp,
-            color = if (selected) Color.White else MiuixTheme.colorScheme.onSurface,
-        )
     }
 }
 
