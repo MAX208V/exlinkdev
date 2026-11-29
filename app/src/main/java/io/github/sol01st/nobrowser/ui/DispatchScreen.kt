@@ -73,6 +73,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -364,8 +365,29 @@ fun DispatchScreen(
         }
     }
 
+    /**
+     * 进出选择模式前把「现在看到哪儿」记一下。
+     *
+     * 切换时顶栏、底栏、行内勾选圈全都在变，LazyColumn 会按 item index 复原滚动位置，
+     * 长按列表底部那一行就会被弹回顶部。记下 firstVisibleItem + offset，布局稳定后写回去。
+     */
+    var savedScroll by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    fun anchorScroll() {
+        savedScroll = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+    }
+
+    LaunchedEffect(selecting) {
+        val target = savedScroll ?: return@LaunchedEffect
+        // 两帧：先让顶栏与底栏的高度变化落地，再按新布局把位置写回去
+        withFrameNanos { }
+        withFrameNanos { }
+        runCatching { listState.scrollToItem(target.first, target.second) }
+        savedScroll = null
+    }
+
     /** 退出选择模式：顶栏、行内勾选圈、拖动把手一起收起来。 */
     fun exitSelect() {
+        anchorScroll()
         selecting = false
         selected = emptySet()
     }
@@ -424,6 +446,29 @@ fun DispatchScreen(
         val cmp = dispatchComparator(sortPrefs, names)
         val at = list.indexOfFirst { cmp.compare(rule, it) < 0 }
         return if (at < 0) list.size else at
+    }
+
+    /**
+     * 导入后的顺序。
+     *
+     * 以前是「重复的覆盖原位、新的往后追加」，结果一份排得好好的列表只要粘贴导入
+     * 一条就掉到最底，匹配优先级也跟着掉到最后。导入时按整理用的维度顺手排一次，
+     * 出来的顺序和手动新增、手动整理保持一致；用户一个维度都没勾时按名称兜底。
+     */
+    fun importOrdered(list: List<DispatchRule>): MutableList<DispatchRule> {
+        val prefs = if (sortPrefs.empty) sortPrefs.copy(name = true) else sortPrefs
+        return list.sortedWith(dispatchComparator(prefs, names)).toMutableList()
+    }
+
+    /** 提示条里说明这次按什么排的。 */
+    fun sortLabel(): String {
+        val prefs = if (sortPrefs.empty) sortPrefs.copy(name = true) else sortPrefs
+        val parts = buildList {
+            if (prefs.precision) add("匹配精度")
+            if (prefs.enabled) add("启用状态")
+            if (prefs.name) add("名称")
+        }
+        return parts.joinToString("、")
     }
 
     // 选择模式下侧滑/返回键先退选择，不直接退出应用
@@ -639,11 +684,11 @@ fun DispatchScreen(
                 // 重复的覆盖、不重复的新增：以前是直接往后追加，同一份仓库拉两次就出现两条一样的规则
                 val adjusted = RuleInstaller.adjust(context, imported)
                 val result = RuleMerge.mergeDispatch(rules, adjusted)
-                commit(uniqueImportNames(rules, result.list, names))
+                commit(importOrdered(uniqueImportNames(rules, result.list, names)))
                 cloudOpen = false
                 val off = adjusted.count { !it.enabled }
                 val tail = if (off > 0) "，$off 条目标应用未安装已关闭" else ""
-                HintState.show("新增 ${result.added} 条，覆盖 ${result.updated} 条$tail")
+                HintState.show("新增 ${result.added} 条，覆盖 ${result.updated} 条$tail，已按${sortLabel()}排序")
             },
         )
     }
@@ -655,9 +700,9 @@ fun DispatchScreen(
             labels = labels,
             onDismiss = { pasteOpen = false },
             onApply = { list, added, updated ->
-                commit(list.toMutableList())
+                commit(importOrdered(list))
                 pasteOpen = false
-                HintState.show("新增 $added 条，覆盖 $updated 条")
+                HintState.show("新增 $added 条，覆盖 $updated 条，已按${sortLabel()}排序")
             },
         )
     }
@@ -829,15 +874,19 @@ fun DispatchScreen(
                         }
                     }
 
-                    // 列表越靠前越先命中，长按才是多选入口：这两句只在普通模式下给
-                    if (!selecting && search.isBlank() && rules.size > 1) {
-                        item {
-                            AppText(
-                                "长按规则可多选、整理或删除；越靠前越先命中",
-                                fontSize = 12.sp,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                modifier = Modifier.padding(start = 28.dp, top = 4.dp, bottom = 2.dp),
-                            )
+                    // 列表越靠前越先命中，长按才是多选入口。
+                    // 选择模式下保留这个 item、只把文字收掉：整个删掉会让 LazyColumn 少一项，
+                    // 滚动位置按 index 复原时就会错位（实测长按底部那行会直接弹回顶部）。
+                    if (search.isBlank() && rules.size > 1) {
+                        item(key = "hint") {
+                            if (!selecting) {
+                                AppText(
+                                    "长按规则可多选、整理或删除；越靠前越先命中",
+                                    fontSize = 12.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.padding(start = 28.dp, top = 4.dp, bottom = 2.dp),
+                                )
+                            }
                         }
                     }
 
@@ -941,6 +990,7 @@ fun DispatchScreen(
                                                 },
                                                 onLongClick = {
                                                     if (!selecting) {
+                                                        anchorScroll()
                                                         selecting = true
                                                         selected = setOf(k)
                                                     }
