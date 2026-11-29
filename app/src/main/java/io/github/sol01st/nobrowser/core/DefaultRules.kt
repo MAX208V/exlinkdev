@@ -31,7 +31,7 @@ object DefaultRules {
         { "activityName": "com.tencent.mobileqq.activity.QQBrowserDelegationActivity", "extrasKey": "url", "scope": "target" },
         { "activityName": "com.tencent.mobileqq.activity.QQBrowserActivity", "extrasKey": "url", "scope": "target" }
       ],
-      "whiteUrl": [ "qzone.qq.com", "qun.qq.com", "jq.qq.com", "mqq.tenpay.com", "mp.qq.com", "yundong.qq.com", "ptlogin2.qq.com", "docs.qq.com", "pay.qq.com" ]
+      "whiteUrl": [ "qzone.qq.com", "qun.qq.com", "jq.qq.com", "mqq.tenpay.com", "mp.qq.com", "yundong.qq.com", "ptlogin2.qq.com", "docs.qq.com", "pay.qq.com", "qqai.qq.com", "qfile.qq.com", "gamecenter.qq.com", "qm.qq.com", "weixin.qq.com" ]
     },
     {
       "appName": "微信",
@@ -96,7 +96,7 @@ object DefaultRules {
         { "activityName": "com.tencent.mobileqq.activity.QQBrowserDelegationActivity", "extrasKey": "url", "scope": "target" },
         { "activityName": "com.tencent.mobileqq.activity.QQBrowserActivity", "extrasKey": "url", "scope": "target" }
       ],
-      "whiteUrl": [ "qzone.qq.com", "qun.qq.com", "jq.qq.com", "mqq.tenpay.com", "mp.qq.com", "ptlogin2.qq.com", "docs.qq.com", "pay.qq.com" ]
+      "whiteUrl": [ "qzone.qq.com", "qun.qq.com", "jq.qq.com", "mqq.tenpay.com", "mp.qq.com", "yundong.qq.com", "ptlogin2.qq.com", "docs.qq.com", "pay.qq.com", "qqai.qq.com", "qfile.qq.com", "gamecenter.qq.com", "qm.qq.com", "weixin.qq.com" ]
     },
     {
       "appName": "闲鱼",
