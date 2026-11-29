@@ -896,10 +896,14 @@ fun DispatchScreen(
                 if (rules.isEmpty()) {
                     item {
                         GroupCard {
+                            // 空状态就是最好的引导位：把云仓库入口放在这里，
+                            // 比让新用户去右上角 ⋮ 里翻「规则管理」可发现得多。
                             BasicComponent(
                                 title = "尚未配置直达规则",
-                                summary = "当前所有链接仍交由系统浏览器打开",
-                                onClick = { editing = -1 },
+                                summary = "当前所有链接仍交由系统浏览器打开。\n" +
+                                    "点这里从官方仓库导入 40 条常用规则",
+                                endActions = { NxbArrow() },
+                                onClick = { cloudOpen = true },
                             )
                         }
                     }
