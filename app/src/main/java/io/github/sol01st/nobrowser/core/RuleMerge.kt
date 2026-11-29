@@ -39,7 +39,8 @@ object RuleMerge {
             val key = dispatchKey(rule)
             val at = index[key]
             if (at != null) {
-                out[at] = rule
+                // 只覆盖内容，保留本地的锁定状态：重导一份规则表不该顺手把锁解开
+                out[at] = rule.copy(pinned = out[at].pinned || rule.pinned)
                 updated++
             } else {
                 index[key] = out.size

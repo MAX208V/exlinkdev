@@ -133,6 +133,7 @@ object TextRules {
                 "302" -> rule = rule.copy(resolve302 = true)
                 "redistribute" -> rule = rule.copy(redistribute = true)
                 "copyafter" -> rule = rule.copy(copyAfter = true)
+                "pinned" -> rule = rule.copy(pinned = true)
                 "off" -> rule = rule.copy(enabled = false)
                 else -> return Line(no, error = "看不懂的附加项「$item」")
             }
@@ -215,6 +216,7 @@ object TextRules {
         if (rule.resolve302) parts += "302"
         if (rule.redistribute) parts += "redistribute"
         if (rule.copyAfter) parts += "copyAfter"
+        if (rule.pinned) parts += "pinned"
         if (!rule.enabled) parts += "off"
         return parts.joinToString(" | ")
     }

@@ -165,6 +165,14 @@ data class DispatchRule(
     /** 触发来源，见 FROM_* 常量。 */
     var source: String = FROM_BOTH,
     var enabled: Boolean = true,
+    /**
+     * 锁定位置：整理、导入插序这类自动排序不动它，它停在当前这一格。
+     *
+     * 列表顺序就是匹配优先级，所以锁位置等于锁优先级（比如把「星海助手」钉在最前）。
+     * 手动拖动照样能动；放下后的新位置就是新的锁定点。
+     * 老配置里没有这个字段，缺省 false。
+     */
+    var pinned: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("name", name)
@@ -181,6 +189,7 @@ data class DispatchRule(
         put("copyAfter", copyAfter)
         put("source", source)
         put("enabled", enabled)
+        put("pinned", pinned)
     }
 
     companion object {
@@ -256,6 +265,7 @@ data class DispatchRule(
                 copyAfter = o.optBoolean("copyAfter", false),
                 source = o.optString("source").takeIf { it.isNotBlank() } ?: FROM_BOTH,
                 enabled = o.optBoolean("enabled", true),
+                pinned = o.optBoolean("pinned", false),
             )
         }
     }

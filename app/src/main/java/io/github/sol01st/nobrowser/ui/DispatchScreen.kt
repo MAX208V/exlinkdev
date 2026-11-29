@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
@@ -418,10 +419,25 @@ fun DispatchScreen(
         return base.map { ruleKey(it) }.toSet()
     }
 
+    /**
+     * 整理用的重排：锁定的规则按原下标钉住，只给没锁的排序。
+     *
+     * 列表顺序就是匹配优先级，所以「锁定」= 这条规则占住这一格，不管按精度、
+     * 按启用还是按名称排，它都待在原地，其余规则依次填空位。
+     */
+    fun reorderPinned(list: List<DispatchRule>, cmp: Comparator<DispatchRule>): List<DispatchRule> {
+        if (list.none { it.pinned }) return list.sortedWith(cmp)
+        val slots = list.mapIndexedNotNull { i, r -> if (r.pinned) i to r else null }
+        val out = list.filterNot { it.pinned }.sortedWith(cmp).toMutableList()
+        // 按原下标从小到大插回，每个锁定的规则都落回它原来那一格
+        slots.forEach { (at, rule) -> out.add(at.coerceAtMost(out.size), rule) }
+        return out
+    }
+
     /** 整理：按勾选的维度依次比较，稳定排序，结果直接落盘并下发。 */
     fun applySort() {
         UiPrefs.setDispatchSort(context, sortPrefs)
-        val sorted = rules.sortedWith(dispatchComparator(sortPrefs, names))
+        val sorted = reorderPinned(rules, dispatchComparator(sortPrefs, names))
         if (sorted.map { ruleKey(it) } == rules.map { ruleKey(it) }) {
             sortOpen = false
             exitSelect()
@@ -431,7 +447,8 @@ fun DispatchScreen(
         commit(sorted.toMutableList())
         sortOpen = false
         exitSelect()
-        HintState.show("已整理，顺序即匹配优先级")
+        val locked = rules.count { it.pinned }
+        HintState.show(if (locked > 0) "已整理，$locked 条锁定的规则没动" else "已整理，顺序即匹配优先级")
     }
 
     /**
@@ -444,7 +461,7 @@ fun DispatchScreen(
     fun insertPosition(list: List<DispatchRule>, rule: DispatchRule): Int {
         if (sortPrefs.empty) return 0
         val cmp = dispatchComparator(sortPrefs, names)
-        val at = list.indexOfFirst { cmp.compare(rule, it) < 0 }
+        val at = list.indexOfFirst { !it.pinned && cmp.compare(rule, it) < 0 }
         return if (at < 0) list.size else at
     }
 
@@ -463,7 +480,7 @@ fun DispatchScreen(
         val keep = minOf(rules.size, list.size)
         val out = list.take(keep).toMutableList()
         list.drop(keep).forEach { rule ->
-            val at = out.indexOfFirst { cmp.compare(rule, it) < 0 }
+            val at = out.indexOfFirst { !it.pinned && cmp.compare(rule, it) < 0 }
             out.add(if (at < 0) out.size else at, rule)
         }
         return out
@@ -596,7 +613,7 @@ fun DispatchScreen(
             AppText("整理规则", fontSize = 18.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(6.dp))
             AppText(
-                "勾选的维度会依次比较，规则顺序就是匹配优先级。",
+                "勾选的维度会依次比较，规则顺序就是匹配优先级。锁定的规则不参与排序，停在原位。",
                 fontSize = 12.sp,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
@@ -765,6 +782,25 @@ fun DispatchScreen(
                         fontWeight = FontWeight.Medium,
                         color = MiuixTheme.colorScheme.onSurface,
                     )
+                }
+                // 锁定 / 解锁选中：锁住的规则占住当前这一格，整理、导入这类自动排序都不再挪它。
+                // 选了多条时，只要还有没锁的就先全部锁上，再点一次才是全解锁。
+                val anyUnlocked = selected.any { key -> rules.any { ruleKey(it) == key && !it.pinned } }
+                GlassIconButton(onClick = {
+                    val ids = selected
+                    if (ids.isEmpty()) {
+                        HintState.show("先选中要锁定的规则")
+                    } else {
+                        val lock = anyUnlocked
+                        commit(
+                            rules.map {
+                                if (ruleKey(it) in ids) it.copy(pinned = lock) else it
+                            }.toMutableList(),
+                        )
+                        HintState.show(if (lock) "已锁定 ${ids.size} 条的位置" else "已解锁 ${ids.size} 条")
+                    }
+                }) {
+                    Icon(Icons.Default.Lock, contentDescription = "锁定位次")
                 }
                 // 整理与删除都收到顶栏：底部工具栏会压住列表，也不符合 Miuix 的观感
                 GlassIconButton(onClick = { sortOpen = true }) {
@@ -990,6 +1026,7 @@ fun DispatchScreen(
                                                 enabled = rule.enabled,
                                                 selecting = selecting,
                                                 selected = k in selected,
+                                                pinned = rule.pinned,
                                                 onToggle = { enabled ->
                                                     // 不能用组合期快照（shown/index）：手势块与行是复用的，
                                                     // 顺序一变旧索引就指向别的规则了。按 key 现查。
@@ -1949,6 +1986,8 @@ private fun CompactRuleRow(
     selecting: Boolean = false,
     /** 选择模式下这一行是否已选中。 */
     selected: Boolean = false,
+    /** 已锁定位置：整理、导入这类自动排序不会动它。 */
+    pinned: Boolean = false,
 ) {
     Row(
         modifier = Modifier
@@ -2003,7 +2042,19 @@ private fun CompactRuleRow(
         AppIcon(pkg, size = 28.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            AppText(title, fontSize = 15.sp, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AppText(title, fontSize = 15.sp, maxLines = 1, modifier = Modifier.weight(1f, false))
+                if (pinned) {
+                    Spacer(Modifier.width(6.dp))
+                    // 小锁只表示状态，点行本身还是走选中/编辑，别把手势抢走
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = "位置已锁定",
+                        modifier = Modifier.size(13.dp),
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+            }
             Spacer(Modifier.height(2.dp))
             AppText(
                 summary,
