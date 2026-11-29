@@ -379,6 +379,8 @@ fun AppDialog(
 fun DialogAction(
     text: String,
     primary: Boolean = false,
+    /** 会覆盖本机数据的操作（整包恢复）用它：底色走警示色，和普通主按钮区分开。 */
+    destructive: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -391,6 +393,7 @@ fun DialogAction(
     } else {
         Color.Black.copy(alpha = 0.06f)
     }
+    val dangerFill = if (LocalDarkTheme.current) Color(0xFFC0392B) else Color(0xFFD93A32)
     // vertical 收到 6dp，让按钮压回 40dp 高，与系统对话框一致（默认 13dp 会顶到 47dp）。
     Button(
         onClick = {
@@ -401,10 +404,13 @@ fun DialogAction(
         minWidth = 58.dp,
         minHeight = 40.dp,
         insideMargin = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        colors = if (primary) {
-            ButtonDefaults.buttonColorsPrimary()
-        } else {
-            ButtonDefaults.buttonColors(
+        colors = when {
+            destructive -> ButtonDefaults.buttonColors(
+                color = dangerFill,
+                contentColor = Color.White,
+            )
+            primary -> ButtonDefaults.buttonColorsPrimary()
+            else -> ButtonDefaults.buttonColors(
                 color = normalFill,
                 contentColor = MiuixTheme.colorScheme.onSurface,
             )

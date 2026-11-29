@@ -1773,43 +1773,48 @@ private fun CloudImportDialog(
     var custom by remember { mutableStateOf("") }
     var editingAddress by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var loadingText by remember { mutableStateOf("正在获取官方仓库…") }
     var message by remember { mutableStateOf<String?>(null) }
+    var source by remember { mutableStateOf("") }
     var fetched by remember { mutableStateOf<List<DispatchRule>>(emptyList()) }
+    /** 与 [fetched] 一一对应、已按本机安装情况校正过的副本；勾选变化时据此重算数字。 */
+    var adjusted by remember { mutableStateOf<List<DispatchRule>>(emptyList()) }
     var checked by remember { mutableStateOf<List<Boolean>>(emptyList()) }
-    var added by remember { mutableStateOf(0) }
-    var skipped by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
     fun load() {
         if (busy) return
         busy = true
+        loadingText = "正在获取官方仓库…"
         message = null
+        source = ""
         fetched = emptyList()
+        adjusted = emptyList()
         checked = emptyList()
-        added = 0
-        skipped = 0
         scope.launch {
             val url = custom.trim()
             val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    if (url.isEmpty()) fetchOfficial() else CloudRules.fetch(url) to "自定义地址"
+                    if (url.isEmpty()) {
+                        // 主源失败后要立刻换成「正在试镜像」，不能全程只有一个「获取中」
+                        fetchOfficial { progress ->
+                            scope.launch(Dispatchers.Main) { loadingText = progress }
+                        }
+                    } else {
+                        CloudRules.fetch(url) to "自定义地址"
+                    }
                 }
             }
             busy = false
             result.onSuccess { pair ->
-                val (list, source) = pair
-                // 差异必须按导入时同样的预处理 + 同样的合并规则算，否则数字和实际导入对不上
-                val adjusted = RuleInstaller.adjust(context, list)
-                val merged = RuleMerge.mergeDispatch(current, adjusted, appendOnly = true)
+                val (list, from) = pair
+                // 校正只做一次：它要查包管理器，勾选每变一次都重查会把界面拖住
+                val normalized = RuleInstaller.adjust(context, list)
                 fetched = list
+                adjusted = normalized
                 checked = list.map { true }
-                added = merged.added
-                skipped = merged.skipped
-                message = when {
-                    list.isEmpty() -> "远端 0 条：没有解析到有效规则"
-                    added == 0 -> "$source · ${list.size} 条，本地都有，导入不会新增"
-                    else -> "$source · ${list.size} 条 · 可新增 $added · 已存在 $skipped"
-                }
+                source = from
+                message = if (list.isEmpty()) "远端 0 条：没有解析到有效规则" else null
             }.onFailure {
                 message = "获取失败：${it.message ?: it.javaClass.simpleName}"
             }
@@ -1819,17 +1824,35 @@ private fun CloudImportDialog(
     LaunchedEffect(Unit) { load() }
 
     val picked = fetched.filterIndexed { i, _ -> checked.getOrElse(i) { false } }
+    val pickedAdjusted = adjusted.filterIndexed { i, _ -> checked.getOrElse(i) { false } }
+    // 差异必须按导入时同样的预处理 + 同样的合并规则算，否则数字和实际导入对不上；
+    // 且必须跟着勾选走 —— 按全量算再让用户改勾选，数字不动会被读成「勾了也没用」
+    val merged = remember(pickedAdjusted, current) {
+        if (pickedAdjusted.isEmpty()) {
+            null
+        } else {
+            RuleMerge.mergeDispatch(current, pickedAdjusted, appendOnly = true)
+        }
+    }
     val allOn = checked.isNotEmpty() && checked.all { it }
+
+    val summary = when {
+        busy -> null
+        fetched.isEmpty() -> message
+        picked.isEmpty() -> "$source · ${fetched.size} 条 · 已选 0，导入不会新增"
+        else -> "$source · ${fetched.size} 条 · 已选 ${picked.size}" +
+            " · 可新增 ${merged?.added ?: 0} · 已存在 ${merged?.skipped ?: 0}"
+    }
 
     AppDialog(onDismiss) {
         AppText("从云端仓库恢复", fontSize = 18.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(6.dp))
         AppText(
-            if (busy) "正在获取官方仓库…" else "逐条预览，勾选后合并导入",
+            if (busy) loadingText else "逐条预览，勾选后合并导入",
             fontSize = 12.sp,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
-        message?.let {
+        summary?.let {
             Spacer(Modifier.height(6.dp))
             AppText(it, fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }

@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,6 +36,9 @@ fun RestoreDialog(
 ) {
     val checked = remember { mutableStateMapOf<RestoreGroup, Boolean>() }
     RestoreGroup.entries.forEach { checked[it] = true }
+    /** 全勾＝整包覆盖：这不是「只补几块」，而是把本机现有配置整体换掉，文案必须点明。 */
+    val allChecked = checked.values.all { it }
+    val warnColor = if (LocalDarkTheme.current) Color(0xFFFF6B60) else Color(0xFFD93A32)
 
     AppDialog(onDismiss) {
         AppText(title, fontSize = 18.sp, fontWeight = FontWeight.Medium)
@@ -71,20 +75,22 @@ fun RestoreDialog(
         }
         Spacer(Modifier.height(8.dp))
         AppText(
-            if (checked.values.all { it }) {
-                "这份备份共 $entryCount 项数据"
+            if (allChecked) {
+                "全部勾选＝整包覆盖：本机现有的应用规则、开关、主题偏好都会被备份内容替换" +
+                    "（共 $entryCount 项数据）"
             } else {
                 "只覆盖勾选的部分，其余保持本机现状"
             },
             fontSize = 11.sp,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            color = if (allChecked) warnColor else MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
         Spacer(Modifier.height(14.dp))
         DialogActions {
             DialogAction("取消", onClick = onDismiss)
             DialogAction(
-                "恢复",
-                primary = true,
+                if (allChecked) "覆盖恢复" else "恢复",
+                primary = !allChecked,
+                destructive = allChecked,
                 onClick = {
                     val selected = checked.filterValues { it }.keys.toSet()
                     if (selected.isEmpty()) {

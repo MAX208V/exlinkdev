@@ -18,17 +18,18 @@ import java.net.URL
  * - `{"dispatch": [...]}`（与本模块导出的配置一致）
  * - `{"rules": [...]}`
  */
+/** 默认请求超时：镜像与自定义地址用这个，官方主源另给更短的（见 [fetchOfficial]）。 */
+private const val TIMEOUT_MS = 10_000
+
 object CloudRules {
 
-    private const val TIMEOUT_MS = 10_000
-
     /** 阻塞网络调用，必须在 IO 线程执行。 */
-    fun fetch(address: String): List<DispatchRule> {
+    fun fetch(address: String, timeoutMs: Int = TIMEOUT_MS): List<DispatchRule> {
         val url = address.trim()
         require(url.startsWith("http://") || url.startsWith("https://")) { "地址需以 http(s):// 开头" }
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = TIMEOUT_MS
-            readTimeout = TIMEOUT_MS
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
             requestMethod = "GET"
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "ExLink-Rules")
@@ -66,15 +67,44 @@ const val OFFICIAL_RULES_MIRROR =
  *
  * 返回「规则 + 实际来源名」，界面据此告诉用户这批是从主源还是镜像拿的
  * —— 镜像有几分钟缓存，条数可能落后，用户需要知道。
+ *
+ * 主源给的超时更短（raw.githubusercontent 通的话通常 1s 内就回）：主源挂掉时
+ * 不必干等 10s 才轮到镜像。两个源都失败时把各自的错误都带上，否则用户只看到
+ * 镜像的错，会误判成「仓库文件没了」。
+ *
+ * @param onProgress 在 IO 线程回调，调用方自行切主线程写 UI。
  */
-fun fetchOfficial(): Pair<List<DispatchRule>, String> {
-    var last: Throwable? = null
-    for ((label, url) in listOf("官方仓库" to OFFICIAL_RULES_URL, "jsDelivr 镜像" to OFFICIAL_RULES_MIRROR)) {
-        val list = runCatching { CloudRules.fetch(url) }
-            .onFailure { last = it }
+fun fetchOfficial(onProgress: (String) -> Unit = {}): Pair<List<DispatchRule>, String> {
+    val errors = mutableListOf<String>()
+    val sources = listOf(
+        Triple("官方仓库", OFFICIAL_RULES_URL, 6_000),
+        Triple("jsDelivr 镜像", OFFICIAL_RULES_MIRROR, TIMEOUT_MS),
+    )
+    sources.forEachIndexed { index, (label, url, timeout) ->
+        onProgress(if (index == 0) "正在连接$label…" else "主源无响应，正在试 $label…")
+        val list = runCatching { CloudRules.fetch(url, timeout) }
+            .onFailure { errors += "$label：${describeNetError(it)}" }
             .getOrNull()
         if (list != null && list.isNotEmpty()) return list to label
-        if (list != null) last = IllegalStateException("$label 返回 0 条")
+        if (list != null) errors += "$label：返回 0 条"
     }
-    throw last ?: IllegalStateException("获取失败")
+    throw IllegalStateException(errors.joinToString("；"))
+}
+
+/**
+ * 把 Java 的网络异常翻成一句人话。
+ *
+ * 直接用 `Throwable.message` 会往界面上抛 "timeout"、"Failed to connect to cdn.jsdelivr.net/1.2.3.4:443"
+ * 这类半截英文和裸 IP，用户看不懂是哪里出了问题。
+ */
+private fun describeNetError(t: Throwable): String {
+    val raw = t.message?.trim().orEmpty()
+    return when {
+        raw.isEmpty() -> t.javaClass.simpleName
+        raw.equals("timeout", ignoreCase = true) || raw.contains("timed out", ignoreCase = true) ->
+            "连接超时"
+        raw.startsWith("Failed to connect", ignoreCase = true) ->
+            "连不上 " + raw.substringAfter("connect to ", raw).trim()
+        else -> raw
+    }
 }
