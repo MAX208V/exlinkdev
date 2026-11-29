@@ -19,7 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.runtime.Composable
@@ -63,6 +63,7 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults
+import top.yukonga.miuix.kmp.basic.TopAppBarState
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -78,6 +79,10 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun BackupScreen(
     apps: List<TargetApp>,
     store: RuleStore,
+    /** 由 AppRoot 持有：进「导出规则」再返回时，这一页的滚动位置才留得住。 */
+    listState: LazyListState,
+    /** 顶栏折叠量同样提到外层，不然返回来大标题又展开、列表看着又挪了一截。 */
+    barState: TopAppBarState,
     onBack: () -> Unit,
     onOpenRecords: () -> Unit,
     /** 进「导出规则」选择页：勾选单条或多条，分开列出接管规则与直达规则。 */
@@ -87,8 +92,7 @@ fun BackupScreen(
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
-    val scrollBehavior = MiuixScrollBehavior()
+    val scrollBehavior = MiuixScrollBehavior(state = barState)
 
     fun toast(msg: String) = HintState.show(msg)
 

@@ -744,16 +744,27 @@ fun DispatchScreen(
         // Tab 用 Crossfade 切换时两边同时存在，各画一颗会叠出"闪一下"。
         actions = {
             if (selecting) {
-                // 全选 / 取消全选：只作用于当前搜索条件下看得见的那些
-                GlassIconButton(onClick = {
-                    val keys = visibleKeys()
-                    selected = if (keys.isNotEmpty() && selected.containsAll(keys)) {
-                        selected - keys
-                    } else {
-                        selected + keys
-                    }
-                }) {
-                    Icon(Icons.Default.Check, contentDescription = "全选")
+                // 全选 / 全不选用文字：顶栏一颗 ✓ 太像「保存」，用户会以为点它才是提交。
+                // 只作用于当前搜索条件下看得见的那些。
+                val keys = visibleKeys()
+                val allSelected = keys.isNotEmpty() && selected.containsAll(keys)
+                Box(
+                    modifier = Modifier
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(MiuixTheme.colorScheme.surface)
+                        .clickable {
+                            selected = if (allSelected) selected - keys else selected + keys
+                        }
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AppText(
+                        text = if (allSelected) "全不选" else "全选",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
                 }
                 // 整理与删除都收到顶栏：底部工具栏会压住列表，也不符合 Miuix 的观感
                 GlassIconButton(onClick = { sortOpen = true }) {

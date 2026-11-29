@@ -175,12 +175,16 @@ fun AppRoot() {
     val appsListState = rememberLazyListState()
     val rulesListState = rememberLazyListState()
     val settingsListState = rememberLazyListState()
+    // 备份页自己的列表位置：它下面还有「导出规则」「备份记录」两级子页，
+    // 子页返回时如果 state 跟着页一起重建，列表就会弹回顶部。
+    val backupListState = rememberLazyListState()
     // 顶栏折叠状态提到这一层，和上面的列表位置同生共死：
     // 否则进出二级页返回时列表位置恢复了、折叠量却被重置成展开，大标题会压在列表上。
     val homeBarState = rememberTopAppBarState()
     val appsBarState = rememberTopAppBarState()
     val rulesBarState = rememberTopAppBarState()
     val settingsBarState = rememberTopAppBarState()
+    val backupBarState = rememberTopAppBarState()
 
     // 首页概览用：规则条数、各开关的当前值
     var ruleCount by remember { mutableStateOf(0) }
@@ -621,6 +625,8 @@ fun AppRoot() {
                     is Route.Backup -> BackupScreen(
                         apps = apps,
                         store = store,
+                        listState = backupListState,
+                        barState = backupBarState,
                         onBack = { route = Route.Root },
                         onOpenRecords = { route = Route.BackupRecords },
                         onOpenExportRules = { route = Route.ExportRules },
