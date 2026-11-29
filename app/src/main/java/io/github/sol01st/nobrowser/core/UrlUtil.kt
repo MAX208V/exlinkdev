@@ -290,14 +290,35 @@ object UrlUtil {
         return patterns.any { matchesOne(subject, rule.matchMode, it) }
     }
 
+    /** 编译缓存：key 是「选项前缀 + 原文」，大小写敏感与不敏感分开存。 */
+    private val REGEX_CACHE = java.util.concurrent.ConcurrentHashMap<String, Regex>(64)
+
+    /**
+     * 取一个编译好的正则。
+     *
+     * 拦截一次要按顺序比对几十条规则，其中 regex 占一半；复制气泡又是高频入口（每复制一次跑一遍）。
+     * 每次都 Pattern.compile 纯属浪费，这里按「选项 + 原文」缓存，非法正则照旧返回 null，
+     * 调用方维持原有的兜底行为。
+     */
+    private fun regexOf(pattern: String, ignoreCase: Boolean): Regex? {
+        val key = (if (ignoreCase) "i:" else "s:") + pattern
+        REGEX_CACHE[key]?.let { return it }
+        val compiled = runCatching {
+            if (ignoreCase) Regex(pattern, RegexOption.IGNORE_CASE) else Regex(pattern)
+        }.getOrNull() ?: return null
+        // 规则表再大也就几十条；真被灌爆就整体丢掉重建，别做 LRU 增加复杂度
+        if (REGEX_CACHE.size > 512) REGEX_CACHE.clear()
+        REGEX_CACHE[key] = compiled
+        return compiled
+    }
+
     private fun matchesOne(value: String, mode: String, pattern: String): Boolean {
         return when (mode) {
             DispatchRule.MATCH_EXACT ->
                 trimTrailing(value).equals(trimTrailing(pattern), ignoreCase = true)
 
             DispatchRule.MATCH_REGEX, DispatchRule.MATCH_TEXT ->
-                runCatching { Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(value) }
-                    .getOrDefault(false)
+                regexOf(pattern, ignoreCase = true)?.containsMatchIn(value) ?: false
 
             else -> {
                 // 磁力这类 opaque URI 没有 host，退化成用 scheme 当主机名，
@@ -360,7 +381,7 @@ object UrlUtil {
     private val GROUP_RE = Regex("\\{[1-9]\\}")
 
     private fun findExtract(pattern: String, value: String): MatchResult? =
-        runCatching { Regex(pattern).find(value) }.getOrNull()
+        regexOf(pattern, ignoreCase = false)?.find(value)
 
     /** 模板要用捕获组时，必须至少能匹配上一次，否则展开结果是残废地址。 */
     internal fun groupsAvailable(tpl: String, extract: String, text: String, url: String): Boolean {

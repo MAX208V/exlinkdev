@@ -37,10 +37,10 @@ object CopyDirectHook {
     private const val CHANNEL_TTL_MS = 12 * 60 * 60 * 1000L
 
     /** 同一段文本 2 秒内只弹一次（进程内），跨进程的重复交给 provider 端去重。 */
-    private var lastClipText: String = ""
-    private var lastClipAt: Long = 0L
+    @Volatile private var lastClipText: String = ""
+    @Volatile private var lastClipAt: Long = 0L
 
-    /** 我们自己写剪贴板时的抑制标记，防止 OPEN_COPY / copyAfter 再触发一轮气泡。 */
+    /** 我们自己写剪贴板时的抑制标记，防止 OPEN_COPY 再触发一轮气泡。 */
     private val suppressing = ThreadLocal<Boolean>()
 
     // ---------------------------------------------------------------- 系统通道
@@ -60,7 +60,7 @@ object CopyDirectHook {
                 module.hook(method).intercept(object : XposedInterface.Hooker {
                     override fun intercept(chain: XposedInterface.Chain): Any? {
                         runCatching {
-                            // 自己写进去的链接不要再弹一次，否则「气泡 -> 点击 -> copyAfter」会循环
+                            // 自己写进去的链接不要再弹一次，否则「气泡 -> 点击 -> 写剪贴板」会循环
                             if (Binder.getCallingUid() != selfUid(module)) {
                                 chain.args.forEach { arg ->
                                     if (arg is ClipData) notifyClipboard(module, textOf(arg))
@@ -302,18 +302,41 @@ object CopyDirectHook {
         offerClipboard(module, text)
     }
 
+    /**
+     * 单线程串行队列：把「剪贴板变了」的判定挪出调用链。
+     *
+     * 这段 IPC 原来跑在 system_server 的 binder 线程上、同步等模块 App 应答：
+     * 模块被冻结或进程没起来时，连发起复制的那个应用都要跟着等，system_server 的
+     * binder 线程也被占着。现在这里只负责投递，复制本身的调用立刻返回，气泡稍后再弹。
+     *
+     * 用单线程而不是线程池：剪贴板事件有先后，乱序会导致先复制的后弹气泡。
+     */
+    private val offerQueue: java.util.concurrent.ExecutorService by lazy {
+        java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "exlink-clip-offer").apply { isDaemon = true }
+        }
+    }
+
     /** 把剪贴板文本交给 app 进程判定；一次 IPC，不读配置。 */
     private fun offerClipboard(module: XposedModule, text: String) {
         val app = anyContext() ?: return
+        // Binder identity 是线程级的，clear/restore 必须在同一个线程里配对，
+        // 所以不能在这里 clear 完再扔进队列，只能整段搬进去。
         runCatching {
-            val extras = Bundle().apply { putString("text", text) }
+            offerQueue.execute { deliverClipText(app, module, text) }
+        }.onFailure { module.log(Log.WARN, TAG, "offer enqueue failed: $it") }
+    }
+
+    /** 队列线程里真正干活的那一段：跨进程告诉模块 App「剪贴板变了」。 */
+    private fun deliverClipText(app: Context, module: XposedModule, text: String) {
+        runCatching {
             val identity = Binder.clearCallingIdentity()
             try {
                 app.contentResolver.call(
                     Uri.parse("content://" + Constants.CHOOSER_POS_AUTHORITY + "/offer"),
                     "offer",
                     null,
-                    extras,
+                    Bundle().apply { putString("text", text) },
                 )
                 module.log(Log.INFO, TAG, "offer -> ${text.take(80)}")
             } finally {
