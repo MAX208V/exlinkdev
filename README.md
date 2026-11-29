@@ -2,13 +2,13 @@
 
 # 不用内置浏览器打开
 
-**ExLink · NoBrowser** — 把应用内置浏览器里的链接抢出来，交给你自己的浏览器
+**ExLink · NoBrowser** — 点开链接，由你决定去哪
 
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3ddc84?logo=android&logoColor=white)](https://developer.android.com)
 [![LSPosed](https://img.shields.io/badge/LSPosed-API%20102-7c5cff)](https://github.com/libxposed/api)
 [![License](https://img.shields.io/badge/license-MIT-2ea043)](LICENSE)
 
-在微信、QQ、TIM、QQ邮箱、钉钉、百度贴吧、闲鱼里点开链接时，不再被塞进又慢又难用的应用内置浏览器。
+在微信、QQ、钉钉里点开的链接，不再被塞进又慢又难用的内置浏览器；复制到的网盘、商品、视频链接，也能一键直达对应的 App。
 
 </div>
 
@@ -16,44 +16,45 @@
   <img src="docs/screenshot-home.png" width="640" alt="界面" />
 </p>
 
-**默认接管：QQ、微信、QQ邮箱、百度贴吧、钉钉、TIM、闲鱼。其他应用点右下角 `+` 添加，需自行添加规则。**
+**点击链接默认接管：QQ、微信、QQ邮箱、百度贴吧、钉钉、TIM、闲鱼。其他应用在「应用」页点右下角 `+` 添加，需自行补规则。**
+
+**复制链接任意 app 触发，规则云仓库一键导入。**
+
+## 三件事
+
+**1. 点击拦截** — 应用内点链接弹出胶囊（左边当前应用，右边默认浏览器），自己选去哪。关掉「先询问」就直接交给手机浏览器。只拦登记过的入口，扫码、钱包、服务页默认放行；闲鱼、QQ 邮箱、钉钉的外链中转会自动还原真实地址。
+
+**2. 链接去向** — 按域名、精确、正则把链接改投指定 App：直接打开、走分享、自定义 scheme，或者只复制。官方云仓库内置一批常用规则（夸克、百度网盘、阿里云盘、淘宝、京东、B站、抖音、小红书、支付宝口令…），导入时可逐条勾选，只新增、不覆盖。
+
+**3. 复制直达** — 复制一条带链接的文案，右下角浮出「打开 夸克网盘」气泡，长按可拖动、位置记忆、5 秒自动消失。
 
 ## 概况
-
-基于 [xloger/ExLink](https://github.com/xloger/ExLink) 修改。
 
 | | |
 | --- | --- |
 | 包名 | `io.github.sol01st.nobrowser` |
 | 运行环境 | Xiaomi HyperOS 4 · Android 17 |
 | 系统 | Android 13+（minSdk 33 / targetSdk 34） |
-| 界面 | [Compose Multiplatform](https://github.com/JetBrains/compose-multiplatform) + [Miuix](https://github.com/compose-miuix-ui/miuix) 0.9.5 |
+| 界面 | [Compose Multiplatform](https://github.com/JetBrains/compose-multiplatform) + [Miuix](https://github.com/compose-miuix-ui/miux) 0.9.5 玻璃材质 |
 
-## 特性
+## 其他
 
-- **入口白名单**：只拦截已登记的发起方点出的链接，扫码、钱包、服务页等默认放行
-- **可选弹窗**：开启「每次询问」时弹窗选择应用内 / 手机浏览器，关闭后直接交给手机浏览器
-- **外链中转解包**：闲鱼、QQ 邮箱、钉钉自动还原真实地址
-- **规则引擎**：Activity 支持 `*` `?` 通配；每条规则、白名单可单独启停
-- **实时生效**：改完开关不用杀应用，下一次点链接就按新配置走
-- **白名单**：按域名放行，支持 `=host` 精确匹配
-- **免 root**：作用域与配置走 LSPosed 接口，不授权 root 也能用（模块日志需 root）
-- **隐藏桌面图标**：关掉桌面图标后，仍可从 LSPosed 模块设置右下角「打开」进入
-- **备份与恢复**：按时间点自选恢复，自动保留最近 5 份
-- **导入 / 导出**：JSON 格式，可从文件恢复
+- **免 root**：作用域与配置走 LSPosed 接口，不授权 root 也能用
+- **备份与恢复**：全量备份、WebDAV 云备份、定时自动备份、按分组恢复
 
 ## 安装
 
 1. 从 [Releases](https://github.com/SoL01St/exlindev/releases) 下载 APK 安装
-2. 在 LSPosed 中启用本模块，勾选所需应用作用域，重启目标应用
-3. 在模块内打开所需应用的接管开关
-4. 胶囊位置拖动后，如需每个应用弹出胶囊保持位置统一，请授予自启动权限
+2. 在 LSPosed 中启用本模块，勾选所需应用作用域
+3. 在模块内打开对应应用的接管开关
+4. 只想某个应用触发复制直达气泡，取消「系统框架」作用域，勾选需要弹出的应用
 
 ## 致谢
 
 - 拦截规则与整体思路：[xloger/ExLink](https://github.com/xloger/ExLink)
+- 剪贴板规则与模板思路：[1812z/HyperCopy](https://github.com/1812z/HyperCopy)
 - 模块框架：[libxposed/api](https://github.com/libxposed/api)
-- 界面组件：[compose-miuix-ui/miuix](https://github.com/compose-miuix-ui/miuix)
+- 界面组件：[compose-miuix-ui/miux](https://github.com/compose-miuix-ui/miux)
 
 ## License
 
