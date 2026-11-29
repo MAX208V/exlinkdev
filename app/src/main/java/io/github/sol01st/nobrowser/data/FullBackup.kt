@@ -213,7 +213,6 @@ object FullBackup {
             RulesCodec.fixBrowserOf(switchSource),
             RulesCodec.browserPkgOf(switchSource),
             RulesCodec.bubbleOverlayOf(switchSource),
-            RulesCodec.askOnClickOf(switchSource),
             RulesCodec.rulesEnabledOf(switchSource),
             RulesCodec.rootBoostOf(switchSource),
         )

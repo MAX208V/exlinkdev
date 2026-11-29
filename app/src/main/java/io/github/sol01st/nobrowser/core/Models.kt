@@ -68,6 +68,8 @@ data class TargetApp(
     val disabledWhiteUrls: MutableSet<String> = mutableSetOf(),
     /** 常用应用，列表中优先显示。 */
     var frequent: Boolean = false,
+    /** 点击该应用里的链接时先弹胶囊询问；关掉后命中分发规则就直接跳转。 */
+    var askEachTime: Boolean = true,
 ) {
     /** 入口白名单（scope=caller）。 */
     fun callerRules(): List<LinkRule> = rules.filter { it.enabled && it.isCaller() }
@@ -82,6 +84,7 @@ data class TargetApp(
         put("isUserBuild", !builtIn)
         put("addedByUser", addedByUser)
         put("frequent", frequent)
+        put("askEachTime", askEachTime)
         put("rules", JSONArray().apply { rules.forEach { put(it.toJson()) } })
         put("whiteUrl", JSONArray().apply { whiteUrls.forEach { put(it) } })
         put("whiteUrlDisabled", JSONArray().apply { disabledWhiteUrls.forEach { put(it) } })
@@ -123,6 +126,7 @@ data class TargetApp(
                 builtIn = !o.optBoolean("isUserBuild", false),
                 addedByUser = o.optBoolean("addedByUser", false),
                 frequent = o.optBoolean("frequent", false),
+                askEachTime = o.optBoolean("askEachTime", true),
             )
         }
     }
@@ -285,9 +289,6 @@ object RulesCodec {
     /** 复制气泡：命中规则时用自绘悬浮窗提示（需要悬浮窗权限）。 */
     const val CONFIG_BUBBLE = "bubbleOverlay"
 
-    /** 点击链接时先弹选择框；关闭后命中规则直接跳、未命中直接走浏览器。 */
-    const val CONFIG_ASK_ON_CLICK = "askOnClick"
-
     /** 全部规则总开关：关掉后所有分发规则都不生效，配置保留。 */
     const val CONFIG_RULES_ENABLED = "rulesEnabled"
 
@@ -301,7 +302,6 @@ object RulesCodec {
         fixBrowser: Boolean = true,
         browserPkg: String = "",
         bubbleOverlay: Boolean = false,
-        askOnClick: Boolean = true,
         rulesEnabled: Boolean = true,
         rootBoost: Boolean = false,
     ): String = JSONObject()
@@ -314,7 +314,6 @@ object RulesCodec {
         .put(CONFIG_FIX_BROWSER, fixBrowser)
         .put(CONFIG_BROWSER_PKG, browserPkg)
         .put(CONFIG_BUBBLE, bubbleOverlay)
-        .put(CONFIG_ASK_ON_CLICK, askOnClick)
         .put(CONFIG_RULES_ENABLED, rulesEnabled)
         .put(CONFIG_ROOT_BOOST, rootBoost)
         .toString()
@@ -340,7 +339,6 @@ object RulesCodec {
         fixBrowser: Boolean = true,
         browserPkg: String = "",
         bubbleOverlay: Boolean = false,
-        askOnClick: Boolean = true,
     ): String = JSONObject()
         .put("schemaVersion", SCHEMA_VERSION)
         .put("exportedAt", System.currentTimeMillis())
@@ -351,16 +349,7 @@ object RulesCodec {
         .put(CONFIG_FIX_BROWSER, fixBrowser)
         .put(CONFIG_BROWSER_PKG, browserPkg)
         .put(CONFIG_BUBBLE, bubbleOverlay)
-        .put(CONFIG_ASK_ON_CLICK, askOnClick)
         .toString()
-
-    /** 点击时是否先弹选择框，缺省 true（老配置没有这个字段，保持原有「问一下」的行为）。 */
-    fun askOnClickOf(json: String?): Boolean {
-        if (json.isNullOrBlank()) return true
-        return runCatching {
-            JSONObject(json).optBoolean(CONFIG_ASK_ON_CLICK, true)
-        }.getOrDefault(true)
-    }
 
     /** 复制气泡开关，缺省 false（要先让用户授予悬浮窗权限）。 */
     fun bubbleOverlayOf(json: String?): Boolean {

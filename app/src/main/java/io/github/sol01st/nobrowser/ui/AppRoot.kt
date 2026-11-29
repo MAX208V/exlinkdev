@@ -189,17 +189,6 @@ fun AppRoot() {
     // 首页概览用：规则条数、各开关的当前值
     var ruleCount by remember { mutableStateOf(0) }
     var rulesOn by remember { mutableStateOf(store.loadRulesEnabled()) }
-    var askOnClick by remember { mutableStateOf(store.loadAskOnClick()) }
-
-    fun setAskOnClick(ask: Boolean) {
-        askOnClick = ask
-        store.saveAskOnClick(ask)
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                ScopeManager.publishConfig(context, store.exportJson(store.load()))
-            }
-        }
-    }
     // 路由切换时把每个页面的可保存状态（顶栏折叠量、列表位置、滚动位置…）存起来，
     // 返回时原样恢复。AnimatedContent 默认会直接销毁旧页面，rememberSaveable 也就没了。
     val routeStates = rememberSaveableStateHolder()
@@ -211,7 +200,6 @@ fun AppRoot() {
         if (tab == Tab.Home) {
             ruleCount = store.loadDispatch().size
             rulesOn = store.loadRulesEnabled()
-            askOnClick = store.loadAskOnClick()
         }
     }
     val tap = rememberTapHaptics()
@@ -533,7 +521,6 @@ fun AppRoot() {
                                         frameworkLine = frameworkLineOf(info)
                                         ruleCount = store.loadDispatch().size
                                         rulesOn = store.loadRulesEnabled()
-                                        askOnClick = store.loadAskOnClick()
                                     }
                                 },
                             )
@@ -542,7 +529,6 @@ fun AppRoot() {
                                 apps = apps,
                                 installed = installed,
                                 defaultPkgs = remember { store.defaultApps().map { it.packageName }.toSet() },
-                                askOnClick = askOnClick,
                                 installedLoaded = installedLoaded,
                                 listState = appsListState,
                                 barState = appsBarState,
@@ -557,7 +543,6 @@ fun AppRoot() {
                                 onBuiltInLongPress = {
                                     HintState.show("内置应用不能删除，用开关关闭接管即可")
                                 },
-                                onToggleAsk = { setAskOnClick(it) },
                                 onAdd = {
                                     tap()
                                     route = Route.Add

@@ -101,10 +101,6 @@ internal object HookEngine {
     @Volatile
     private var dispatchRules: List<DispatchRule> = emptyList()
 
-    /** 点击链接时是否先弹选择框（全局开关，替代原来的应用级「每次询问」）。 */
-    @Volatile
-    private var askOnClick: Boolean = true
-
     /** 全部规则总开关：关掉后所有分发规则都不参与匹配。 */
     @Volatile
     private var rulesEnabled: Boolean = true
@@ -129,10 +125,9 @@ internal object HookEngine {
         val app = decodeRules(raw).firstOrNull { it.packageName == packageName && it.enabled } ?: return
         currentApp = app
         dispatchRules = RulesCodec.decodeDispatch(raw)
-        askOnClick = RulesCodec.askOnClickOf(raw)
         rulesEnabled = RulesCodec.rulesEnabledOf(raw)
         configSignature = signatureOf(raw)
-        i("attached to $packageName, rules=${app.rules.size}, ask=$askOnClick, dispatch=${dispatchRules.size}")
+        i("attached to $packageName, rules=${app.rules.size}, ask=${app.askEachTime}, dispatch=${dispatchRules.size}")
         install(module, loader)
     }
 
@@ -148,9 +143,8 @@ internal object HookEngine {
         configSignature = signature
         currentApp = decodeRules(raw).firstOrNull { it.packageName == packageName && it.enabled }
         dispatchRules = RulesCodec.decodeDispatch(raw)
-        askOnClick = RulesCodec.askOnClickOf(raw)
         rulesEnabled = RulesCodec.rulesEnabledOf(raw)
-        i("config reloaded for $packageName, ask=$askOnClick, dispatch=${dispatchRules.size}")
+        i("config reloaded for $packageName, ask=${currentApp?.askEachTime}, dispatch=${dispatchRules.size}")
     }
 
     /**
@@ -382,6 +376,9 @@ internal object HookEngine {
      *
      * 三条路：问一下再走（弹胶囊）、直接去目标应用、直接去浏览器。
      * 目标为 null 时一切照旧，就是加这个功能之前的行为。
+     *
+     * 「先询问」是每个应用自己的开关（[TargetApp.askEachTime]），默认开。
+     * 打开时胶囊的右半边会显示这条链接命中的目标应用，长按右半边可强制走浏览器。
      */
     private fun deliver(
         activity: Activity,
@@ -391,7 +388,7 @@ internal object HookEngine {
         destination: DispatchRule?,
     ) {
         when {
-            askOnClick -> showChooser(activity, origin, url, destination)
+            app.askEachTime -> showChooser(activity, origin, url, destination)
             destination != null -> openByRule(activity, url, destination)
             else -> openExternal(activity, url)
         }

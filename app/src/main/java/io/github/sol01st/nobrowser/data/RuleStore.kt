@@ -124,7 +124,6 @@ class RuleStore(context: Context) {
             RulesCodec.fixBrowserOf(saved),
             RulesCodec.browserPkgOf(saved),
             RulesCodec.bubbleOverlayOf(saved),
-            RulesCodec.askOnClickOf(saved),
             RulesCodec.rulesEnabledOf(saved),
             RulesCodec.rootBoostOf(saved),
         )
@@ -149,7 +148,6 @@ class RuleStore(context: Context) {
                 fix,
                 pkg,
                 loadBubbleOverlay(),
-                RulesCodec.askOnClickOf(sp.getString(Constants.PREFS_KEY_RULES, null)),
                 RulesCodec.rulesEnabledOf(sp.getString(Constants.PREFS_KEY_RULES, null)),
                 RulesCodec.rootBoostOf(sp.getString(Constants.PREFS_KEY_RULES, null)),
             ),
@@ -172,30 +170,6 @@ class RuleStore(context: Context) {
                 RulesCodec.fixBrowserOf(saved),
                 RulesCodec.browserPkgOf(saved),
                 enabled,
-                RulesCodec.askOnClickOf(saved),
-                RulesCodec.rulesEnabledOf(saved),
-                RulesCodec.rootBoostOf(saved),
-            ),
-        ).commit()
-    }
-
-    /** 点击链接时是否先弹选择框（全局，替代原来的应用级「每次询问」）。 */
-    fun loadAskOnClick(): Boolean =
-        RulesCodec.askOnClickOf(sp.getString(Constants.PREFS_KEY_RULES, null))
-
-    fun saveAskOnClick(ask: Boolean) {
-        val apps = load()
-        val saved = sp.getString(Constants.PREFS_KEY_RULES, null)
-        sp.edit().putString(
-            Constants.PREFS_KEY_RULES,
-            RulesCodec.encode(
-                apps,
-                UiPrefs.logging(app),
-                loadDispatch(),
-                RulesCodec.fixBrowserOf(saved),
-                RulesCodec.browserPkgOf(saved),
-                RulesCodec.bubbleOverlayOf(saved),
-                ask,
                 RulesCodec.rulesEnabledOf(saved),
                 RulesCodec.rootBoostOf(saved),
             ),
@@ -218,7 +192,6 @@ class RuleStore(context: Context) {
                 RulesCodec.fixBrowserOf(saved),
                 RulesCodec.browserPkgOf(saved),
                 RulesCodec.bubbleOverlayOf(saved),
-                RulesCodec.askOnClickOf(saved),
                 RulesCodec.rulesEnabledOf(saved),
                 enabled,
             ),
@@ -241,7 +214,6 @@ class RuleStore(context: Context) {
                 RulesCodec.fixBrowserOf(saved),
                 RulesCodec.browserPkgOf(saved),
                 RulesCodec.bubbleOverlayOf(saved),
-                RulesCodec.askOnClickOf(saved),
                 enabled,
                 RulesCodec.rootBoostOf(saved),
             ),

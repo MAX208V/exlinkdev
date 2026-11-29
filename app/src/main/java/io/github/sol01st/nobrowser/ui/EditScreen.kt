@@ -43,6 +43,7 @@ fun EditScreen(app: TargetApp, onBack: () -> Unit, onSave: (TargetApp) -> Unit) 
     val tap = rememberTapHaptics()
 
     var enabled by remember(app.packageName) { mutableStateOf(app.enabled) }
+    var askEachTime by remember(app.packageName) { mutableStateOf(app.askEachTime) }
     var rules by remember(app.packageName) { mutableStateOf(app.rules.toList()) }
     var white by remember(app.packageName) { mutableStateOf(app.whiteUrls.toList()) }
     var editingRule by remember { mutableStateOf<LinkRule?>(null) }
@@ -66,17 +67,20 @@ fun EditScreen(app: TargetApp, onBack: () -> Unit, onSave: (TargetApp) -> Unit) 
         whiteNew: List<String> = white,
         enabledNew: Boolean = enabled,
         whiteDisabledNew: Set<String> = whiteDisabled,
+        askNew: Boolean = askEachTime,
     ) {
         rules = rulesNew
         white = whiteNew
         enabled = enabledNew
         whiteDisabled = whiteDisabledNew
+        askEachTime = askNew
         onSave(
             app.copy(
                 enabled = enabledNew,
                 rules = rulesNew.toMutableList(),
                 whiteUrls = whiteNew.toMutableList(),
                 disabledWhiteUrls = whiteDisabledNew.toMutableSet(),
+                askEachTime = askNew,
             ),
         )
     }
@@ -123,6 +127,20 @@ fun EditScreen(app: TargetApp, onBack: () -> Unit, onSave: (TargetApp) -> Unit) 
                                 onCheckedChange = {
                                     tap()
                                     commit(enabledNew = it)
+                                },
+                            )
+                        },
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "点击链接时先询问",
+                        summary = "开启：弹出胶囊选择；关闭：直接跳转",
+                        endActions = {
+                            Switch(
+                                checked = askEachTime,
+                                onCheckedChange = {
+                                    tap()
+                                    commit(askNew = it)
                                 },
                             )
                         },

@@ -56,7 +56,6 @@ fun AppsScreen(
     apps: List<TargetApp>,
     installed: List<InstalledApps.Item>,
     defaultPkgs: Set<String>,
-    askOnClick: Boolean,
     installedLoaded: Boolean,
     listState: LazyListState,
     barState: TopAppBarState,
@@ -66,7 +65,6 @@ fun AppsScreen(
     onOpen: (String) -> Unit,
     onRemoveApp: (String) -> Unit,
     onBuiltInLongPress: () -> Unit,
-    onToggleAsk: (Boolean) -> Unit,
     onAdd: () -> Unit,
 ) {
     val installedMap = installed.associateBy { it.pkg }
@@ -131,17 +129,6 @@ fun AppsScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    item {
-                        GroupCard {
-                            BasicComponent(
-                                title = "点击链接时先询问",
-                                summary = "开启：弹出胶囊选择；关闭：直接跳转",
-                                endActions = {
-                                    Switch(checked = askOnClick, onCheckedChange = onToggleAsk)
-                                },
-                            )
-                        }
-                    }
                     item { SmallTitle("已接管的应用") }
                     if (!installedLoaded) {
                         item {
