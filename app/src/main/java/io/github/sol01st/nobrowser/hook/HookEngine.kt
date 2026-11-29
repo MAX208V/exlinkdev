@@ -329,7 +329,7 @@ internal object HookEngine {
             // QQ 邮箱的 xmsafejump、钉钉的 common_webview.html 都是「空壳中转页」：
             // data 里只有页面地址，真实链接在 Intent 的其它字段里，反过去挖一次
             val sniffed = pickRealUrl(intent, bundle, rawUrl)
-            i("relay-bare pkg=$pkg url=$rawUrl sniffed=${sniffed ?: "-"} httpKeys=${httpKeysOf(intent, bundle)}")
+            i("relay-bare pkg=$pkg url=$rawUrl sniffed=${sniffed ?: "-"} extras=${dumpExtras(intent, bundle)}")
             if (sniffed == null) {
                 // 挖不到真实链接，说明这个中转页本身就是站内页面（QQ 的「邮件详情」
                 // 就是 wx.mail.qq.com/list/readtemplate，真实内容在自家 WebView 里取）。
@@ -563,45 +563,106 @@ internal object HookEngine {
     }
 
     /**
-     * 空壳中转页兜底：递归挖 Intent / Bundle（含嵌套 Bundle）里的所有链接，
-     * 排除中转域名本身和当前 data，优先取名字像链接的字段（url / target / link…）。
-     * QQ 邮箱就把真实地址放在 arg_safe_check_params 这个嵌套 Bundle 的 url 里。
+     * 空壳中转页兜底：递归挖 Intent / Bundle 里的所有链接，排除中转域名本身和当前 data，
+     * 优先取名字像链接的字段（url / target / link…）。
+     *
+     * 三层都要进：QQ 邮箱把目标地址塞在 extra 的 `i.arg_safe_check_params` 里，它是
+     * **HashMap**（toString 以 `{` 开头），旧实现只递归 Bundle、见到 `{` 就跳过，于是
+     * 一律判成空壳中转页放行——邮件里的链接全部变成「不拦截、在邮箱内打开」。
+     * 现在 Bundle / Map / 集合 / 数组 / JSON 字符串都展开。
      *
      * 两个坑都是实操踩出来的：
      * - QQ 的 ARK 卡片（邮件提醒、公众号、支付卡）会往 extras 塞 `h5_ark_check_config`
      *   这类 JSON，里面是 `cdn.ark.qq.com/devtools/...` 的脚本地址。取出来就会把用户
      *   点的那封邮件换成一个 js 文件，表现成「点了没反应」；
-     * - 所以：键名带 config 的整段不看，值本身是 JSON 的跳过，静态资源后缀也跳过。
+     * - 所以：键名带 config 的整段不看，静态资源后缀也跳过，长度过大的值不解析。
      * 挖不到就返回 null，让调用方保持原地址（原地址至少是用户点的那条）。
      */
     private fun pickRealUrl(intent: Intent, bundle: Bundle?, relayUrl: String): String? {
         val candidates = ArrayList<Pair<String, String>>() // key -> url
-        fun walk(prefix: String, b: Bundle?, depth: Int) {
-            if (b == null || depth > 3) return
-            for (k in b.keySet()) {
-                if (k.contains("config", true)) continue
-                val v = runCatching { b.get(k) }.getOrNull() ?: continue
-                if (v is Bundle) {
-                    walk("$prefix$k.", v, depth + 1)
-                    continue
-                }
-                val text = runCatching { v.toString() }.getOrNull() ?: continue
-                val head = text.trimStart()
-                if (head.startsWith("{") || head.startsWith("[")) continue
-                val url = UrlUtil.findUrl(text) ?: continue
-                if (url == relayUrl) continue
-                if (UrlUtil.isRelayHost(url)) continue
-                if (isStaticAsset(url)) continue
-                candidates.add("$prefix$k" to url)
-            }
-        }
-        walk("", intent.extras, 0)
-        walk("", bundle, 0)
+        collectCandidates("", intent.extras, 0, relayUrl, candidates)
+        collectCandidates("", bundle, 0, relayUrl, candidates)
         if (candidates.isEmpty()) return null
         val preferred = candidates.firstOrNull { (key, _) ->
             key.substringAfterLast('.').lowercase() in URL_KEYS
         }
         return (preferred ?: candidates.first()).second
+    }
+
+    /** 遍历一层 Bundle；键名带 config 的是 ARK 卡片的脚本配置，整段不看。 */
+    private fun collectCandidates(
+        prefix: String,
+        b: Bundle?,
+        depth: Int,
+        relayUrl: String,
+        out: MutableList<Pair<String, String>>,
+    ) {
+        if (b == null || depth > 3) return
+        for (k in b.keySet()) {
+            if (k.contains("config", true)) continue
+            val v = runCatching { b.get(k) }.getOrNull() ?: continue
+            collectValue("$prefix$k", v, depth, relayUrl, out)
+        }
+    }
+
+    /** 把任意值展开继续找：Bundle / Map / 集合 / 数组 / JSON 对象与数组 / 字符串。 */
+    private fun collectValue(
+        key: String,
+        v: Any?,
+        depth: Int,
+        relayUrl: String,
+        out: MutableList<Pair<String, String>>,
+    ) {
+        if (v == null || depth > 5) return
+        when (v) {
+            is Bundle -> collectCandidates("$key.", v, depth + 1, relayUrl, out)
+            is Map<*, *> -> for ((mk, mv) in v) collectValue("$key.$mk", mv, depth + 1, relayUrl, out)
+            is Iterable<*> -> {
+                var i = 0
+                for (item in v) {
+                    collectValue("$key[$i]", item, depth + 1, relayUrl, out)
+                    i++
+                }
+            }
+            is Array<*> -> v.forEachIndexed { i, item ->
+                collectValue("$key[$i]", item, depth + 1, relayUrl, out)
+            }
+            is org.json.JSONObject -> for (mk in v.keys()) {
+                collectValue("$key.$mk", v.opt(mk), depth + 1, relayUrl, out)
+            }
+            is org.json.JSONArray -> for (i in 0 until v.length()) {
+                collectValue("$key[$i]", v.opt(i), depth + 1, relayUrl, out)
+            }
+            is CharSequence -> addCandidate(key, v.toString(), depth, relayUrl, out)
+            else -> {
+                val text = runCatching { v.toString() }.getOrNull() ?: return
+                addCandidate(key, text, depth, relayUrl, out)
+            }
+        }
+    }
+
+    /** 从一段文本里取候选链接：JSON 先解析再展开，纯文本直接找 http。 */
+    private fun addCandidate(
+        key: String,
+        text: String,
+        depth: Int,
+        relayUrl: String,
+        out: MutableList<Pair<String, String>>,
+    ) {
+        if (text.isBlank() || text.length > 8192) return
+        val head = text.trimStart()
+        if (head.startsWith("{") || head.startsWith("[")) {
+            val node = runCatching { org.json.JSONTokener(head).nextValue() }.getOrNull()
+            if (node != null) {
+                collectValue(key, node, depth + 1, relayUrl, out)
+                return
+            }
+        }
+        val url = UrlUtil.findUrl(text) ?: return
+        if (url == relayUrl) return
+        if (UrlUtil.isRelayHost(url)) return
+        if (isStaticAsset(url)) return
+        out.add(key to url)
     }
 
     /** 配置里夹带的脚本/图片地址：拦到这些等于没拦，还不如保持原链接。 */
@@ -613,19 +674,21 @@ internal object HookEngine {
             path.endsWith(".json")
     }
 
-    /** 诊断用：列出 Intent/Bundle 里含 http 的字段名和值的前 80 个字符。 */
-    private fun httpKeysOf(intent: Intent, bundle: Bundle?): String {
+    /** 诊断用：把 extras 里每个字段和值的前 260 个字符打出来（只在空壳中转页这一支调用）。 */
+    private fun dumpExtras(intent: Intent, bundle: Bundle?): String {
         val sb = StringBuilder()
-        fun scan(prefix: String, keys: Set<String>, get: (String) -> Any?) {
-            for (k in keys) {
-                val v = runCatching { get(k)?.toString() }.getOrNull() ?: continue
-                if (UrlUtil.findUrl(v) == null) continue
-                if (sb.isNotEmpty()) sb.append(',')
-                sb.append(prefix).append(k).append('=').append(v.take(80))
-            }
+        fun put(prefix: String, k: String, v: Any?) {
+            if (sb.length > 1400) return
+            val text = runCatching { v?.toString() }.getOrNull() ?: return
+            if (sb.isNotEmpty()) sb.append(" | ")
+            sb.append(prefix).append(k).append('=').append(text.take(260))
         }
-        intent.extras?.let { scan("i.", it.keySet()) { k -> it.get(k) } }
-        bundle?.let { scan("b.", it.keySet()) { k -> it.get(k) } }
+        intent.extras?.let { e ->
+            for (k in e.keySet()) put("i.", k, runCatching { e.get(k) }.getOrNull())
+        }
+        bundle?.let { b ->
+            for (k in b.keySet()) put("b.", k, runCatching { b.get(k) }.getOrNull())
+        }
         return if (sb.isEmpty()) "-" else sb.toString()
     }
 
