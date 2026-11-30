@@ -320,7 +320,17 @@ fun DispatchScreen(
     val labels = remember(installed) { TextRules.labelsOf(installed.map { it.label to it.pkg }) }
 
     /** 规则在列表里的稳定标识：换位动画靠它保住每行的组合状态。 */
-    fun ruleKey(r: DispatchRule): String = r.target + "|" + r.match
+    /**
+     * 一行规则的稳定 key。
+     *
+     * 不能只用 target+match：同一个域名下允许存在多条不同配置的条目
+     * （比如微信的 intent 模板和 view 各一条，match 完全一样）。
+     * 那样它们会共用一个 key —— 选择模式点一条会亮两条、计数只算一条，
+     * 开关按 key 现查也永远只改到列表里的第一条。
+     */
+    fun ruleKey(r: DispatchRule): String =
+        r.target + "|" + r.match + "|" + r.name + "|" + r.action + "|" + r.scheme +
+            "|" + r.template + "|" + r.activity
 
     /** 屏幕高度（px），拖动时判断「手指是否到了上下边缘」。 */
     val viewportHeightPx = with(LocalDensity.current) {
