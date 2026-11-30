@@ -49,6 +49,7 @@ object StandardNotice {
         extras: android.os.Bundle? = null,
         appIcon: Bitmap? = null,
         timeoutMs: Long = 0L,
+        ongoing: Boolean = false,
     ): Notification = NotificationCompat.Builder(ctx, CHANNEL_ID)
         // 有目标应用图标就用它：通知左上角就是那枚图标，比固定的链环更认得出来
         .apply {
@@ -61,9 +62,11 @@ object StandardNotice {
         }
         .setContentTitle(title)
         .setContentText(text)
-        .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+        // 刻意不用 BigTextStyle：它会把通知标成「可展开」，超级岛大卡底部
+        // 就会多画一条展开／拖动把手。正文只有一句话，本来也用不到展开。
         .setContentIntent(contentIntent)
-        .setAutoCancel(true)
+        .setAutoCancel(!ongoing)
+        .setOngoing(ongoing)
         .setOnlyAlertOnce(true)
         .setSilent(true)
         .setPriority(NotificationCompat.PRIORITY_DEFAULT)

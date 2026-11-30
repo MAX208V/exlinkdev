@@ -70,8 +70,11 @@ object NoticePresenter {
         val displayPkg = installedTarget ?: BrowserResolver.resolve(ctx, url)
         val appName = BrowserResolver.label(ctx, displayPkg) ?: "浏览器"
         val title = if (installedTarget != null) "确定打开 $appName" else "用 $appName 打开"
-        // 正文不再放链接：那条 URL 对用户没有信息量，还容易被当成可点的东西
-        val body = "前往${appName}查看内容"
+        // 正文不再放链接：那条 URL 对用户没有信息量，还容易被当成可点的东西。
+        // 大卡下行写「前往 <规则名> 查看内容」：命中规则时用规则自己的名字，
+        // 没命中（或目标已卸载）就是走浏览器，直接写「浏览器」。
+        val ruleLabel = effectiveRule?.name?.takeIf { it.isNotBlank() } ?: "浏览器"
+        val body = "前往${ruleLabel}查看内容"
         val appIcon = AppIcon.bitmap(ctx, displayPkg)
         val autoClearSec = NoticePrefs.autoClearSeconds(ctx)
         val timeoutMs = autoClearSec * 1000L
@@ -118,17 +121,21 @@ object NoticePresenter {
                 contentIntent,
                 extras = IslandNotice.extras(
                     ctx,
-                    // 胶囊文字和大卡片标题是同一份，想胶囊短，这里就不能带「打开」
+                    // 大卡上行：应用名
                     appName,
-                    "前往${appName}查看内容",
-                    appName,
+                    // 大卡下行：前往 xx 查看内容
+                    body,
                     appIcon,
                     NoticePrefs.islandGlow(ctx),
                     noticeId.toString(),
                     autoClearSec,
+                    contentIntent,
                 ),
                 appIcon = appIcon,
                 timeoutMs = timeoutMs,
+                // 超级岛必须是常驻通知：可滑掉的通知上，系统会在大卡底部
+                // 多画一条拖动把手（HyperCopy 那边也带 FLAG_ONGOING_EVENT）。
+                ongoing = true,
             )
 
             NoticeStyle.NONE -> return
