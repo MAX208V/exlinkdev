@@ -1064,7 +1064,9 @@ internal object HookEngine {
                     scaleType = android.widget.ImageView.ScaleType.CENTER
                     contentDescription = label
                     background = bg
-                    setPadding(dp(24), dp(10), dp(24), dp(10))
+                    // 上下留 7dp：图标 28 + 7×2 = 42dp，和复制气泡（22 图标 + 10×2）等高，
+                    // 之前是 10dp（48dp）显得上下偏臃肿
+                    setPadding(dp(24), dp(7), dp(24), dp(7))
                     isClickable = true
                     isFocusable = true
                     setOnClickListener {
