@@ -214,12 +214,22 @@ fun CopyBlockPickerScreen(store: RuleStore, onBack: () -> Unit) {
 
     var query by remember { mutableStateOf("") }
     var picked by remember { mutableStateOf(emptySet<String>()) }
+    // 0=全部 1=用户 2=系统：系统应用混在几百条里根本翻不到，分开列才找得到
+    var category by remember { mutableStateOf(0) }
 
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
 
-    val shown = remember(candidates, query) {
-        candidates
+    val pool = remember(candidates, category) {
+        when (category) {
+            1 -> candidates.filter { !it.system }
+            2 -> candidates.filter { it.system }
+            else -> candidates
+        }
+    }
+
+    val shown = remember(pool, query) {
+        pool
             .filter {
                 query.isBlank() ||
                     it.label.contains(query, true) ||
@@ -303,6 +313,39 @@ fun CopyBlockPickerScreen(store: RuleStore, onBack: () -> Unit) {
             }
 
             item {
+                // 全部 / 用户 / 系统：与「选择目标应用」弹窗里的分档一致
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf("全部应用", "用户", "系统").forEachIndexed { index, label ->
+                        val on = category == index
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (on) {
+                                        MiuixTheme.colorScheme.primary
+                                    } else {
+                                        MiuixTheme.colorScheme.surfaceContainer
+                                    },
+                                )
+                                .clickable { category = index }
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                        ) {
+                            AppText(
+                                label,
+                                fontSize = 13.sp,
+                                color = if (on) Color.White else MiuixTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
                     // 与规则页、添加应用页共用同一个搜索框
                     AppSearchBar(query = query, onQueryChange = { query = it })
@@ -312,7 +355,12 @@ fun CopyBlockPickerScreen(store: RuleStore, onBack: () -> Unit) {
             if (shown.isEmpty()) {
                 item {
                     AppText(
-                        if (query.isBlank()) "所有应用都已在黑名单里" else "没有匹配的应用",
+                        when {
+                            query.isNotBlank() -> "没有匹配的应用"
+                            category == 2 -> "所有系统应用都已在黑名单里"
+                            category == 1 -> "所有用户应用都已在黑名单里"
+                            else -> "所有应用都已在黑名单里"
+                        },
                         fontSize = 13.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.padding(16.dp),
