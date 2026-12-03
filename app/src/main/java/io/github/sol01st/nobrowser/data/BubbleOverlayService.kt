@@ -488,7 +488,8 @@ class BubbleOverlayService : Service() {
     private fun dragListener(): View.OnTouchListener {
         val density = resources.displayMetrics.density
         val slop = 10 * density
-        val dismissPx = (resources.displayMetrics.widthPixels * 0.26f).toInt()
+        // 划走阈值：26% 屏宽（≈300px）太远，手指根本划不到，改成 14%（≈160px/53dp）
+        val dismissPx = (resources.displayMetrics.widthPixels * 0.14f).toInt()
         val margin = (10 * density).toInt()
         var downRawX = 0f
         var downRawY = 0f
@@ -536,12 +537,29 @@ class BubbleOverlayService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (!armed && !dragging && !swiping &&
-                        kotlin.math.hypot(dx.toDouble(), dy.toDouble()) > slop
-                    ) {
-                        // 一离开就取消长按：横向为主算滑走，纵向为主也不接管（交回点击流程）
-                        arm?.let { view.removeCallbacks(it) }
-                        if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) swiping = true
+                    val adx = kotlin.math.abs(dx)
+                    val ady = kotlin.math.abs(dy)
+                    if (!swiping) {
+                        // 横向意图优先：横向位移压过纵向 1.5 倍、且超过 20dp，就判定为「要划走」。
+                        // 以前只在「第一次超过 slop」那一刻判一次，人手指几乎不可能纯横向，
+                        // 稍微带点纵向就永远进不了滑走分支；长按到点之后更是被强制当成拖动。
+                        val grab = if (dragging) {
+                            // 已经在拖动：只有明确的大幅横甩才改判，免得手抖把记下的位置弄丢
+                            adx > slop * 6 && adx > ady * 2.5f
+                        } else {
+                            adx > slop * 2 && adx > ady * 1.5f
+                        }
+                        if (grab) {
+                            arm?.let { view.removeCallbacks(it) }
+                            armed = false
+                            dragging = false
+                            swiping = true
+                        } else if (!armed &&
+                            kotlin.math.hypot(dx.toDouble(), dy.toDouble()) > slop
+                        ) {
+                            // 纵向为主：取消长按，交回点击流程
+                            arm?.let { view.removeCallbacks(it) }
+                        }
                     }
                     if (swiping) {
                         params?.let { lp ->
@@ -549,7 +567,7 @@ class BubbleOverlayService : Service() {
                             runCatching { windowManager.updateViewLayout(view, lp) }
                         }
                         // 越滑越淡，滑到阈值附近基本透明
-                        val solid = 1f - (kotlin.math.abs(dx) / (dismissPx * 1.5f)).coerceIn(0f, 1f)
+                        val solid = 1f - (adx / (dismissPx * 1.4f)).coerceIn(0f, 1f)
                         view.alpha = solid.coerceAtLeast(0.12f)
                         return@OnTouchListener true
                     }
@@ -585,10 +603,18 @@ class BubbleOverlayService : Service() {
                             if (kotlin.math.abs(moved) > dismissPx) {
                                 flyOut(moved.toFloat())
                             } else {
-                                // 没滑够就弹回原位
-                                params?.let { lp ->
-                                    lp.x = baseX
-                                    runCatching { windowManager.updateViewLayout(view, lp) }
+                                // 没滑够就平滑弹回原位；直接跳回看着像卡了一下
+                                val from = params?.x ?: baseX
+                                android.animation.ValueAnimator.ofInt(from, baseX).apply {
+                                    duration = 160
+                                    interpolator = DecelerateInterpolator(1.6f)
+                                    addUpdateListener { a ->
+                                        params?.let { lp ->
+                                            lp.x = a.animatedValue as Int
+                                            runCatching { windowManager.updateViewLayout(view, lp) }
+                                        }
+                                    }
+                                    start()
                                 }
                                 view.animate().alpha(1f).setDuration(140).start()
                             }
