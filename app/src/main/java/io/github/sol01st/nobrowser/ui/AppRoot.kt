@@ -835,7 +835,7 @@ private fun AddAppFab(
     }
 }
 
-/** 卡片第三行：`v5.0.5 (37) · LSPosed 2.2.1`，框架信息取不到时只留版本。 */
+/** 卡片第三行：`v5.0.6 (38) · LSPosed 2.2.1`，框架信息取不到时只留版本。 */
 private fun frameworkLineOf(info: FrameworkInfo): String {
     val self = "v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")"
     val fw = listOfNotNull(

@@ -282,9 +282,6 @@ object RulesCodec {
     /** 复制直达：指定浏览器包名，空串表示跟随系统默认浏览器。 */
     const val CONFIG_BROWSER_PKG = "browserPkg"
 
-    /** 复制气泡：命中规则时用自绘悬浮窗提示（需要悬浮窗权限）。 */
-    const val CONFIG_BUBBLE = "bubbleOverlay"
-
     /** 全部规则总开关：关掉后所有分发规则都不生效，配置保留。 */
     const val CONFIG_RULES_ENABLED = "rulesEnabled"
 
@@ -297,7 +294,6 @@ object RulesCodec {
         dispatch: List<DispatchRule> = emptyList(),
         fixBrowser: Boolean = true,
         browserPkg: String = "",
-        bubbleOverlay: Boolean = false,
         rulesEnabled: Boolean = true,
         rootBoost: Boolean = false,
     ): String = JSONObject()
@@ -309,7 +305,6 @@ object RulesCodec {
         .put("dispatch", JSONArray().apply { dispatch.forEach { put(it.toJson()) } })
         .put(CONFIG_FIX_BROWSER, fixBrowser)
         .put(CONFIG_BROWSER_PKG, browserPkg)
-        .put(CONFIG_BUBBLE, bubbleOverlay)
         .put(CONFIG_RULES_ENABLED, rulesEnabled)
         .put(CONFIG_ROOT_BOOST, rootBoost)
         .toString()
@@ -326,33 +321,6 @@ object RulesCodec {
         return runCatching {
             JSONObject(json).optBoolean(CONFIG_RULES_ENABLED, true)
         }.getOrDefault(true)
-    }
-
-    fun encode(
-        apps: List<TargetApp>,
-        logging: Boolean = true,
-        dispatch: List<DispatchRule> = emptyList(),
-        fixBrowser: Boolean = true,
-        browserPkg: String = "",
-        bubbleOverlay: Boolean = false,
-    ): String = JSONObject()
-        .put("schemaVersion", SCHEMA_VERSION)
-        .put("exportedAt", System.currentTimeMillis())
-        .put("count", apps.size)
-        .put("logging", logging)
-        .put("list", JSONArray().apply { apps.forEach { put(it.toJson()) } })
-        .put("dispatch", JSONArray().apply { dispatch.forEach { put(it.toJson()) } })
-        .put(CONFIG_FIX_BROWSER, fixBrowser)
-        .put(CONFIG_BROWSER_PKG, browserPkg)
-        .put(CONFIG_BUBBLE, bubbleOverlay)
-        .toString()
-
-    /** 复制气泡开关，缺省 false（要先让用户授予悬浮窗权限）。 */
-    fun bubbleOverlayOf(json: String?): Boolean {
-        if (json.isNullOrBlank()) return false
-        return runCatching {
-            JSONObject(json).optBoolean(CONFIG_BUBBLE, false)
-        }.getOrDefault(false)
     }
 
     /** 复制直达的浏览器修复开关，缺省 true（官方气泡本来写死小米浏览器）。 */

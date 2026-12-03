@@ -393,33 +393,6 @@ object CopyDirectHook {
 
     // ---------------------------------------------------------------- 配置
 
-    private class Settings(
-        val rules: List<DispatchRule>,
-        val bubble: Boolean,
-        val rulesEnabled: Boolean,
-    )
-
-    /** 规则与设置每次都现读，改了马上生效。 */
-    /**
-     * 读模块配置。
-     *
-     * 实测 system_server 里 `getRemotePreferences` 拿不到数据，之前解析失败会落到
-     * `Settings(emptyList(), false, true)`，于是每次复制都在 `if (!bubble) return` 处停住，
-     * 表现就是"复制什么都不弹"。所以这里读不到时退回 app 的 provider 取已落盘的 JSON。
-     */
-    private fun loadSettings(module: XposedModule): Settings {
-        val json = configJson(module)
-        // 一个字段都读不到时不能假设「规则总开关是开着的」。
-        // 用户刚关掉总开关、宿主进程又拿不到 provider 的时候，旧逻辑会按 true 继续弹气泡，
-        // 表现就是「总开关关了复制还弹」——配置未知时宁可什么都不做。
-        if (json.isNullOrBlank()) return Settings(emptyList(), false, false)
-        return Settings(
-            RulesCodec.decodeDispatch(json),
-            RulesCodec.bubbleOverlayOf(json),
-            RulesCodec.rulesEnabledOf(json),
-        )
-    }
-
     /**
      * 配置 JSON：只问 app 的 provider。
      *

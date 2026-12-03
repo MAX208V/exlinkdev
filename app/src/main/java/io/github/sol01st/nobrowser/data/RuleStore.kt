@@ -123,7 +123,6 @@ class RuleStore(context: Context) {
             dispatch,
             RulesCodec.fixBrowserOf(saved),
             RulesCodec.browserPkgOf(saved),
-            RulesCodec.bubbleOverlayOf(saved),
             RulesCodec.rulesEnabledOf(saved),
             RulesCodec.rootBoostOf(saved),
         )
@@ -147,31 +146,8 @@ class RuleStore(context: Context) {
                 loadDispatch(),
                 fix,
                 pkg,
-                loadBubbleOverlay(),
                 RulesCodec.rulesEnabledOf(sp.getString(Constants.PREFS_KEY_RULES, null)),
                 RulesCodec.rootBoostOf(sp.getString(Constants.PREFS_KEY_RULES, null)),
-            ),
-        ).commit()
-    }
-
-    /** 复制气泡（自绘悬浮窗）开关。 */
-    fun loadBubbleOverlay(): Boolean =
-        RulesCodec.bubbleOverlayOf(sp.getString(Constants.PREFS_KEY_RULES, null))
-
-    fun saveBubbleOverlay(enabled: Boolean) {
-        val apps = load()
-        val saved = sp.getString(Constants.PREFS_KEY_RULES, null)
-        sp.edit().putString(
-            Constants.PREFS_KEY_RULES,
-            RulesCodec.encode(
-                apps,
-                UiPrefs.logging(app),
-                loadDispatch(),
-                RulesCodec.fixBrowserOf(saved),
-                RulesCodec.browserPkgOf(saved),
-                enabled,
-                RulesCodec.rulesEnabledOf(saved),
-                RulesCodec.rootBoostOf(saved),
             ),
         ).commit()
     }
@@ -191,7 +167,6 @@ class RuleStore(context: Context) {
                 loadDispatch(),
                 RulesCodec.fixBrowserOf(saved),
                 RulesCodec.browserPkgOf(saved),
-                RulesCodec.bubbleOverlayOf(saved),
                 RulesCodec.rulesEnabledOf(saved),
                 enabled,
             ),
@@ -213,7 +188,6 @@ class RuleStore(context: Context) {
                 loadDispatch(),
                 RulesCodec.fixBrowserOf(saved),
                 RulesCodec.browserPkgOf(saved),
-                RulesCodec.bubbleOverlayOf(saved),
                 enabled,
                 RulesCodec.rootBoostOf(saved),
             ),

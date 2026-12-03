@@ -220,7 +220,6 @@ object FullBackup {
             dispatch,
             RulesCodec.fixBrowserOf(switchSource),
             RulesCodec.browserPkgOf(switchSource),
-            RulesCodec.bubbleOverlayOf(switchSource),
             RulesCodec.rulesEnabledOf(switchSource),
             RulesCodec.rootBoostOf(switchSource),
         )
