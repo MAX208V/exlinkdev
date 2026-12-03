@@ -759,7 +759,8 @@ internal object HookEngine {
     private const val CHOOSER_SHADOW_DP = 10
 
     /** 未长按时允许的手指抖动范围，超过就判定为「在滑动列表」而不是在按胶囊。 */
-    private const val CHOOSER_SLOP_DP = 8
+    /** 长按之后移动超过这个距离才算拖动；不到就是「长按不动」→ 右半边用浏览器 */
+    private const val CHOOSER_SLOP_DP = 10
 
     /** 长按多久后进入拖动；只有长按到点才会拖，不按不拖。 */
     private const val CHOOSER_LONG_PRESS_MS = 250L
@@ -1071,6 +1072,8 @@ internal object HookEngine {
                     isClickable = true
                     isFocusable = true
                     setOnClickListener {
+                        // 长按（含拖动）已经被父容器处理过，这一下不再算点击
+                        if (card.consumeSuppressedClick()) return@setOnClickListener
                         dialog.dismiss()
                         onClick()
                     }
@@ -1086,12 +1089,13 @@ internal object HookEngine {
             val externalSeg = segmentIcon(externalIconBmp, false, externalLabel) {
                 if (destination != null) openByRule(activity, url, destination) else openExternal(activity, url)
             }
-            // 命中去向时右半边就不再是浏览器了，长按留一个「这次就想用浏览器」的出口
-            if (destination != null) {
-                externalSeg.setOnLongClickListener {
+            // 右半边的「这次就想用浏览器」出口：长按 250ms 后不动、直接松手。
+            // 以前是挂在 icon 上的 OnLongClickListener（500ms），既跟拖动的 250ms 打架，
+            // 按不到 500ms 还会被当成普通点击直接跳目标应用，所以收到父层统一判定。
+            card.onLongPressIdle = { rightSide ->
+                if (rightSide) {
                     runCatching { dialog.dismiss() }
                     openExternal(activity, url)
-                    true
                 }
             }
 
@@ -1247,13 +1251,29 @@ internal object HookEngine {
 
         private var downRawX = 0f
         private var downRawY = 0f
+        /** 250ms 长按到点：此后这一串手势归本 View 判，子 icon 不能再当点击。 */
+        private var longPressed = false
+        /** 长按之后真的移动超过阈值了，正在拖动位置。 */
         private var dragging = false
+        /** 长按后不动松手的出口；参数 true 表示落点在右半边的 icon 上。 */
+        var onLongPressIdle: ((Boolean) -> Unit)? = null
+
+        /**
+         * 父层已经处理过这串手势（长按 / 拖动），子 View 的点击要吞掉。
+         * 短按（<250ms）时不会被置位，点击照常走子 View 自己的 OnClickListener。
+         */
+        private var suppressClick = false
+
+        fun consumeSuppressedClick(): Boolean {
+            val v = suppressClick
+            suppressClick = false
+            return v
+        }
 
         private val longPressRunnable = Runnable {
-            if (!dragging) {
-                dragging = true
-                onDragStart?.invoke()
-                parent?.requestDisallowInterceptTouchEvent(true)
+            if (!longPressed) {
+                longPressed = true
+                // 只给触觉反馈，不位移：动起来才算拖动，静止松手才算「长按出口」
                 performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
             }
         }
@@ -1291,24 +1311,32 @@ internal object HookEngine {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = ev.rawX
                     downRawY = ev.rawY
+                    longPressed = false
                     dragging = false
+                    suppressClick = false
                     removeCallbacks(longPressRunnable)
                     postDelayed(longPressRunnable, CHOOSER_LONG_PRESS_MS)
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    if (!dragging &&
-                        (kotlin.math.abs(ev.rawX - downRawX) > dragSlop ||
-                            kotlin.math.abs(ev.rawY - downRawY) > dragSlop)
-                    ) {
+                    val dx = ev.rawX - downRawX
+                    val dy = ev.rawY - downRawY
+                    val beyond = kotlin.math.abs(dx) > dragSlop || kotlin.math.abs(dy) > dragSlop
+                    if (!longPressed) {
                         // 没长按就滑动：只取消长按判定，绝不位移胶囊
-                        removeCallbacks(longPressRunnable)
+                        if (beyond) removeCallbacks(longPressRunnable)
+                    } else if (beyond && !dragging) {
+                        // 长按之后移动超过阈值才算拖动
+                        dragging = true
+                        onDragStart?.invoke()
+                        parent?.requestDisallowInterceptTouchEvent(true)
                     }
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> removeCallbacks(longPressRunnable)
             }
-            return dragging
+            // 长按到点后就由本 View 接管：子 icon 收到 CANCEL，不会再把这次当点击
+            return longPressed
         }
 
         override fun onTouchEvent(ev: MotionEvent): Boolean {
@@ -1318,7 +1346,15 @@ internal object HookEngine {
                     removeCallbacks(longPressRunnable)
                     if (dragging) {
                         dragging = false
+                        longPressed = false
                         onDragEnd?.invoke()
+                    } else if (longPressed) {
+                        longPressed = false
+                        // 长按后几乎没动：右半边交给「系统浏览器打开」。子 View 的点击一律吞掉，
+                        // 否则 up 之后它还会按普通点击再跳一次目标应用。
+                        suppressClick = true
+                        val last = if (childCount > 0) getChildAt(childCount - 1) else null
+                        onLongPressIdle?.invoke(last != null && ev.x >= last.left)
                     }
                 }
             }
