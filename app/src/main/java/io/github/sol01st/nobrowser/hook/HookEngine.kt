@@ -1257,6 +1257,11 @@ internal object HookEngine {
         private var dragging = false
         /** 长按后不动松手的出口；参数 true 表示落点在右半边的 icon 上。 */
         var onLongPressIdle: ((Boolean) -> Unit)? = null
+        /**
+         * 按下瞬间落在右半边（按屏幕坐标与胶囊中线的位置比，不用按下后可能漂移的当前点）。
+         * 之前拿 ACTION_UP 的 ev.x 跟右子 View 的 left 比，坐标系一错就会把左半边判成右边。
+         */
+        private var downOnRight = false
 
         /**
          * 父层已经处理过这串手势（长按 / 拖动），子 View 的点击要吞掉。
@@ -1314,6 +1319,11 @@ internal object HookEngine {
                     longPressed = false
                     dragging = false
                     suppressClick = false
+                    // 落点只看按下瞬间，并按屏幕横坐标与胶囊中线比较：ev.rawX 是绝对坐标，
+                    // 不受「父容器拦截前后坐标系是否被 offset」的影响
+                    val loc = IntArray(2)
+                    getLocationOnScreen(loc)
+                    downOnRight = width > 0 && ev.rawX >= loc[0] + width / 2f
                     removeCallbacks(longPressRunnable)
                     postDelayed(longPressRunnable, CHOOSER_LONG_PRESS_MS)
                 }
@@ -1350,11 +1360,10 @@ internal object HookEngine {
                         onDragEnd?.invoke()
                     } else if (longPressed) {
                         longPressed = false
-                        // 长按后几乎没动：右半边交给「系统浏览器打开」。子 View 的点击一律吞掉，
-                        // 否则 up 之后它还会按普通点击再跳一次目标应用。
+                        // 长按后几乎没动：只有按在右半边才交给「系统浏览器打开」。
+                        // 子 View 的点击一律吞掉，否则 up 之后它还会按普通点击再跳一次目标应用。
                         suppressClick = true
-                        val last = if (childCount > 0) getChildAt(childCount - 1) else null
-                        onLongPressIdle?.invoke(last != null && ev.x >= last.left)
+                        onLongPressIdle?.invoke(downOnRight)
                     }
                 }
             }
