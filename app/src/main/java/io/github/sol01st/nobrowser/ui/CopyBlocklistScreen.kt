@@ -26,9 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -215,34 +213,18 @@ fun CopyBlocklistScreen(store: RuleStore, onBack: () -> Unit) {
                 // 全选 / 全不选只作用于当前搜索条件下看得见的行
                 val keys = visiblePkgs()
                 val allPicked = keys.isNotEmpty() && picked.containsAll(keys)
-                Box(
-                    modifier = Modifier
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(MiuixTheme.colorScheme.surface)
-                        .clickable {
-                            picked = if (allPicked) picked - keys else picked + keys
-                        }
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AppText(
-                        text = if (allPicked) "全不选" else "全选",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onSurface,
-                    )
-                }
-                // 拉黑 / 移出分成两颗：单颗智能切换要用户先猜它下一步做什么
-                GlassIconButton(onClick = {
-                    if (picked.isEmpty()) HintState.show("先选中应用") else applyPicked(true)
-                }) {
-                    Icon(Icons.Default.Lock, contentDescription = "拉黑选中")
-                }
-                GlassIconButton(onClick = {
-                    if (picked.isEmpty()) HintState.show("先选中应用") else applyPicked(false)
-                }) {
-                    Icon(Icons.Default.Clear, contentDescription = "移出黑名单")
+                // 三个都用文字：锁、叉这类图标在这里猜不出含义，
+                // 左上角本来还有一颗退出用的 X，右边再来一颗必然混
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BarChip(if (allPicked) "全不选" else "全选") {
+                        picked = if (allPicked) picked - keys else picked + keys
+                    }
+                    BarChip("拉黑") {
+                        if (picked.isEmpty()) HintState.show("先选中应用") else applyPicked(true)
+                    }
+                    BarChip("移出") {
+                        if (picked.isEmpty()) HintState.show("先选中应用") else applyPicked(false)
+                    }
                 }
             }
         },
@@ -457,5 +439,26 @@ private fun PickCircle(selected: Boolean) {
                 tint = Color.White,
             )
         }
+    }
+}
+
+/** 顶栏里的文字操作胶囊：选择模式三颗动作统一这个形状，避免图标要靠猜。 */
+@Composable
+private fun BarChip(text: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(50))
+            .background(MiuixTheme.colorScheme.surface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        AppText(
+            text = text,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
     }
 }
