@@ -45,6 +45,7 @@ fun SettingsScreen(
     onOpenLogs: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenNotice: () -> Unit,
+    onOpenCopyBlocklist: () -> Unit,
 ) {
     val context = LocalContext.current
 
@@ -55,6 +56,8 @@ fun SettingsScreen(
     var hideRecents by remember { mutableStateOf(UiPrefs.hideRecents(context)) }
     // 每次都读一遍：从备份页回来时数字要跟着变（目录里最多 10 个文件，开销可以忽略）
     val backupCount = store.backups().size
+    // 从黑名单页返回时摘要要立刻跟着变，这里不做 remember（读一次 prefs 很便宜）
+    val copyBlocklistCount = store.loadCopyBlocklist().size
 
     // 和首页一致：官方 TopAppBar + MiuixScrollBehavior，大标题上滑折叠成中间小标题
     // state 由 AppRoot 持有，进出二级页返回时折叠比例跟着列表位置一起恢复
@@ -97,8 +100,8 @@ fun SettingsScreen(
                 }
             }
 
-            // ===== 通知 =====
-            item { SmallTitle("通知") }
+            // ===== 复制直达 =====
+            item { SmallTitle("复制直达") }
             item {
                 GroupCard {
                     BasicComponent(
@@ -106,6 +109,17 @@ fun SettingsScreen(
                         summary = "复制直达通知样式",
                         endActions = { NxbArrow() },
                         onClick = onOpenNotice,
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "黑名单",
+                        summary = if (copyBlocklistCount == 0) {
+                            "未添加时对所有应用生效"
+                        } else {
+                            "这 $copyBlocklistCount 个应用的复制不弹出提示"
+                        },
+                        endActions = { NxbArrow() },
+                        onClick = onOpenCopyBlocklist,
                     )
                 }
             }

@@ -108,12 +108,13 @@ class ChooserPosProvider : ContentProvider() {
                 Bundle().apply { putBoolean(KEY_OK, true) }
             }
 
-            // 复制触发：Xposed 侧只把剪贴板文本报上来，规则判断全部放在 app 进程。
+            // 复制触发：Xposed 侧只把剪贴板文本和来源包名报上来，规则判断全部放在 app 进程。
             // system_server 里可能读不到模块配置（provider 冷启动、被冻结都会失败），
             // 判断留在这里才能保证「只要文本报到了，就按规则处理」。
             METHOD_OFFER -> {
                 val text = extras?.getString("text") ?: arg
-                val ok = !text.isNullOrBlank() && offerClipboard(ctx, text)
+                val sources = offerSources(extras)
+                val ok = !text.isNullOrBlank() && offerClipboard(ctx, text, sources)
                 Bundle().apply { putBoolean(KEY_OK, ok) }
             }
 
@@ -161,11 +162,14 @@ class ChooserPosProvider : ContentProvider() {
 
     /** 追加一行日志；超过 256 KB 时只留后半截，避免无限增长。 */
     /**
-     * 复制触发的完整判定：总开关 → 命中规则 / 像不像链接 → 弹气泡 + 通知。
+     * 复制触发的完整判定：总开关 → 黑名单 → 命中规则 / 像不像链接 → 弹气泡 + 通知。
      *
      * 放在 app 进程是因为这里能直接读 SharedPreferences，不需要跨进程问配置。
+     *
+     * [sources] 是调用方 uid 对应的全部包名（共享 uid 会有多个）；空表示没查到来源，
+     * 这时黑名单无从判断，按放行处理——宁可多弹一次，也不要把功能做成静默失效。
      */
-    private fun offerClipboard(ctx: Context, text: String): Boolean {
+    private fun offerClipboard(ctx: Context, text: String, sources: List<String>): Boolean {
         val now = System.currentTimeMillis()
         if (text == lastOfferText && now - lastOfferAt < OFFER_DEDUP_MS) return false
         lastOfferText = text
@@ -174,6 +178,16 @@ class ChooserPosProvider : ContentProvider() {
         val store = RuleStore(ctx)
         // 规则总开关关闭 = 复制后什么都不弹（气泡 / 标准 / 实时 / 超级岛一起）
         if (!store.loadRulesEnabled()) return false
+        // 黑名单：列表内的应用什么都不弹。空表 = 不限制，与加这个功能之前完全一致。
+        val blocked = store.loadCopyBlocklist()
+        if (blocked.isNotEmpty() && sources.any { it in blocked }) {
+            HookLogFile.append(
+                ctx,
+                "offer",
+                "skip(blocklist) src=" + sources.joinToString(",") + " len=" + text.length,
+            )
+            return false
+        }
         val rule = UrlUtil.matchDispatch(text, store.loadDispatch(), DispatchRule.FROM_COPY)
         // 没命中规则时只放行「像链接」的文本：纯数字、验证码、邮箱不打扰
         if (rule == null && !UrlUtil.looksLikeLink(text)) return false
@@ -182,6 +196,14 @@ class ChooserPosProvider : ContentProvider() {
         // 气泡和通知并存：通知失败不影响气泡，反过来也一样
         NoticePresenter.push(ctx, pkg, text)
         return ok
+    }
+
+    /** 来源包名：正常走 string array；`content call` 手工测试时用单值 source。 */
+    private fun offerSources(extras: Bundle?): List<String> {
+        extras ?: return emptyList()
+        val array = extras.getStringArray("sources")
+        if (array != null && array.isNotEmpty()) return array.filter { it.isNotBlank() }
+        return listOfNotNull(extras.getString("source")?.takeIf { it.isNotBlank() })
     }
 
     private fun appendLog(ctx: android.content.Context, line: String): Boolean = runCatching {

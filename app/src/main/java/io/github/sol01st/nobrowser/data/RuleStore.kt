@@ -125,6 +125,7 @@ class RuleStore(context: Context) {
             RulesCodec.browserPkgOf(saved),
             RulesCodec.rulesEnabledOf(saved),
             RulesCodec.rootBoostOf(saved),
+            RulesCodec.copyBlocklistOf(saved),
         )
     }
 
@@ -138,6 +139,7 @@ class RuleStore(context: Context) {
 
     fun saveBrowserFix(fix: Boolean, pkg: String) {
         val apps = load()
+        val saved = sp.getString(Constants.PREFS_KEY_RULES, null)
         sp.edit().putString(
             Constants.PREFS_KEY_RULES,
             RulesCodec.encode(
@@ -146,8 +148,9 @@ class RuleStore(context: Context) {
                 loadDispatch(),
                 fix,
                 pkg,
-                RulesCodec.rulesEnabledOf(sp.getString(Constants.PREFS_KEY_RULES, null)),
-                RulesCodec.rootBoostOf(sp.getString(Constants.PREFS_KEY_RULES, null)),
+                RulesCodec.rulesEnabledOf(saved),
+                RulesCodec.rootBoostOf(saved),
+                RulesCodec.copyBlocklistOf(saved),
             ),
         ).commit()
     }
@@ -169,6 +172,7 @@ class RuleStore(context: Context) {
                 RulesCodec.browserPkgOf(saved),
                 RulesCodec.rulesEnabledOf(saved),
                 enabled,
+                RulesCodec.copyBlocklistOf(saved),
             ),
         ).commit()
     }
@@ -190,6 +194,34 @@ class RuleStore(context: Context) {
                 RulesCodec.browserPkgOf(saved),
                 enabled,
                 RulesCodec.rootBoostOf(saved),
+                RulesCodec.copyBlocklistOf(saved),
+            ),
+        ).commit()
+    }
+
+    /**
+     * 复制直达黑名单：列表内的应用复制内容不弹气泡、不发通知。
+     *
+     * 空表 = 不限制（老配置没有这个字段，读出来就是空表，行为与加功能之前一致）。
+     * 判定发生在 App 进程，改完立刻生效，不需要重启被接管的宿主。
+     */
+    fun loadCopyBlocklist(): MutableList<String> =
+        RulesCodec.copyBlocklistOf(sp.getString(Constants.PREFS_KEY_RULES, null)).toMutableList()
+
+    fun saveCopyBlocklist(packages: List<String>) {
+        val apps = load()
+        val saved = sp.getString(Constants.PREFS_KEY_RULES, null)
+        sp.edit().putString(
+            Constants.PREFS_KEY_RULES,
+            RulesCodec.encode(
+                apps,
+                UiPrefs.logging(app),
+                loadDispatch(),
+                RulesCodec.fixBrowserOf(saved),
+                RulesCodec.browserPkgOf(saved),
+                RulesCodec.rulesEnabledOf(saved),
+                RulesCodec.rootBoostOf(saved),
+                packages.distinct().sorted(),
             ),
         ).commit()
     }

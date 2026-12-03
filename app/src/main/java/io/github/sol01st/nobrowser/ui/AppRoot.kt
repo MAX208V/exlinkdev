@@ -103,6 +103,7 @@ private fun Route.saveKey(): String = when (this) {
     Route.BackupRecords -> "backupRecords"
     Route.ExportRules -> "exportRules"
     Route.Notice -> "notice"
+    Route.CopyBlocklist -> "copyBlocklist"
     is Route.Edit -> "edit:" + pkg
 }
 
@@ -123,6 +124,9 @@ sealed interface Route {
 
     /** 通知设置页：样式 / 自动清除 / 超级岛 / 常驻通知。 */
     data object Notice : Route
+
+    /** 复制直达黑名单：这些应用复制内容时不弹气泡与通知。 */
+    data object CopyBlocklist : Route
 
     /** 导出规则页：勾选接管应用与直达规则，导出一份 JSON。 */
     data object ExportRules : Route
@@ -566,6 +570,7 @@ fun AppRoot() {
                                 onOpenLogs = { route = Route.Logs },
                                 onOpenBackup = { route = Route.Backup },
                                 onOpenNotice = { route = Route.Notice },
+                                onOpenCopyBlocklist = { route = Route.CopyBlocklist },
                             )
                         }
                         }
@@ -604,6 +609,11 @@ fun AppRoot() {
                     is Route.Logs -> ModuleLogScreen(onBack = { route = Route.Root })
 
                     is Route.Notice -> NoticeScreen(onBack = { route = Route.Root })
+
+                    is Route.CopyBlocklist -> CopyBlocklistScreen(
+                        store = store,
+                        onBack = { route = Route.Root },
+                    )
 
                     is Route.About -> AboutScreen(onBack = { route = Route.Root })
 

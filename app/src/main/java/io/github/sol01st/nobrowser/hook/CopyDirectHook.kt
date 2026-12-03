@@ -60,10 +60,13 @@ object CopyDirectHook {
                 module.hook(method).intercept(object : XposedInterface.Hooker {
                     override fun intercept(chain: XposedInterface.Chain): Any? {
                         runCatching {
-                            // 自己写进去的链接不要再弹一次，否则「气泡 -> 点击 -> 写剪贴板」会循环
-                            if (Binder.getCallingUid() != selfUid(module)) {
+                            // 自己写进去的链接不要再弹一次，否则「气泡 -> 点击 -> 写剪贴板」会循环。
+                            // 调用方 uid 必须在这条 binder 线程里取：下面交给队列线程前会清 identity。
+                            val uid = Binder.getCallingUid()
+                            if (uid != selfUid(module)) {
+                                val sources = packagesForUid(uid)
                                 chain.args.forEach { arg ->
-                                    if (arg is ClipData) notifyClipboard(module, textOf(arg))
+                                    if (arg is ClipData) notifyClipboard(module, textOf(arg), sources)
                                 }
                             }
                         }
@@ -212,8 +215,13 @@ object CopyDirectHook {
                         val result = chain.proceed()
                         runCatching {
                             if (suppressing.get() != true) {
+                                // 应用通道里「来源」就是宿主自己：Context.getPackageName() 始终是主包名，
+                                // 不会带 :push 这类进程后缀，不需要再做归一化。
+                                val selfPkg = anyContext()?.packageName.orEmpty()
+                                val sources =
+                                    if (selfPkg.isBlank()) arrayOf<String>() else arrayOf(selfPkg)
                                 chain.args.forEach { arg ->
-                                    if (arg is ClipData) notifyClipboard(module, textOf(arg))
+                                    if (arg is ClipData) notifyClipboard(module, textOf(arg), sources)
                                 }
                             }
                         }
@@ -291,16 +299,26 @@ object CopyDirectHook {
         if (text.isEmpty()) null else text.take(4096)
     }.getOrNull()
 
-    private fun notifyClipboard(module: XposedModule, text: String?) {
+    private fun notifyClipboard(module: XposedModule, text: String?, sources: Array<String>) {
         if (text.isNullOrBlank()) return
         val now = System.currentTimeMillis()
         if (text == lastClipText && now - lastClipAt < 2000) return
         lastClipText = text
         lastClipAt = now
         // 规则判断全部交给 app 进程：system_server 里读模块配置经常失败（provider 冷启动、
-        // 应用被冻结），这里只负责把「剪贴板变了」这件事上报，弹不弹、弹谁由 app 自己算。
-        offerClipboard(module, text)
+        // 应用被冻结），这里只负责把「剪贴板变了」和「谁写的」上报，弹不弹、弹谁由 app 自己算。
+        offerClipboard(module, text, sources)
     }
+
+    /**
+     * 调用方 uid 可能对应多个包（共享 uid），整个数组都带过去。
+     *
+     * 判定不在这里做：白名单/黑名单是 app 进程的配置，hook 侧只管如实上报。
+     */
+    private fun packagesForUid(uid: Int): Array<String> = runCatching {
+        val pm = anyContext()?.packageManager ?: return@runCatching arrayOf<String>()
+        pm.getPackagesForUid(uid) ?: arrayOf<String>()
+    }.getOrDefault(arrayOf<String>())
 
     /**
      * 单线程串行队列：把「剪贴板变了」的判定挪出调用链。
@@ -317,18 +335,23 @@ object CopyDirectHook {
         }
     }
 
-    /** 把剪贴板文本交给 app 进程判定；一次 IPC，不读配置。 */
-    private fun offerClipboard(module: XposedModule, text: String) {
+    /** 把剪贴板文本和来源一起交给 app 进程判定；一次 IPC，不读配置。 */
+    private fun offerClipboard(module: XposedModule, text: String, sources: Array<String>) {
         val app = anyContext() ?: return
         // Binder identity 是线程级的，clear/restore 必须在同一个线程里配对，
         // 所以不能在这里 clear 完再扔进队列，只能整段搬进去。
         runCatching {
-            offerQueue.execute { deliverClipText(app, module, text) }
+            offerQueue.execute { deliverClipText(app, module, text, sources) }
         }.onFailure { module.log(Log.WARN, TAG, "offer enqueue failed: $it") }
     }
 
     /** 队列线程里真正干活的那一段：跨进程告诉模块 App「剪贴板变了」。 */
-    private fun deliverClipText(app: Context, module: XposedModule, text: String) {
+    private fun deliverClipText(
+        app: Context,
+        module: XposedModule,
+        text: String,
+        sources: Array<String>,
+    ) {
         runCatching {
             val identity = Binder.clearCallingIdentity()
             try {
@@ -336,9 +359,13 @@ object CopyDirectHook {
                     Uri.parse("content://" + Constants.CHOOSER_POS_AUTHORITY + "/offer"),
                     "offer",
                     null,
-                    Bundle().apply { putString("text", text) },
+                    Bundle().apply {
+                        putString("text", text)
+                        // 传给 app 进程做黑名单判定；空数组表示没查到来源（app 侧按放行处理）
+                        putStringArray("sources", sources)
+                    },
                 )
-                module.log(Log.INFO, TAG, "offer -> ${text.take(80)}")
+                module.log(Log.INFO, TAG, "offer -> ${text.take(60)} src=${sources.joinToString(",")}")
             } finally {
                 Binder.restoreCallingIdentity(identity)
             }

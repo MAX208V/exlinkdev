@@ -288,6 +288,12 @@ object RulesCodec {
     /** 用 root 的 am start 加速/兜底启动目标应用，默认关闭（不授权 root 也能用）。 */
     const val CONFIG_ROOT_BOOST = "rootBoost"
 
+    /**
+     * 复制直达黑名单：列表内的应用复制内容不触发气泡/通知。
+     * 空表 = 不限制（老配置没有这个字段就是空表，行为与加功能之前完全一致）。
+     */
+    const val CONFIG_COPY_BLOCKLIST = "copyBlocklist"
+
     fun encode(
         apps: List<TargetApp>,
         logging: Boolean = true,
@@ -296,6 +302,7 @@ object RulesCodec {
         browserPkg: String = "",
         rulesEnabled: Boolean = true,
         rootBoost: Boolean = false,
+        copyBlocklist: List<String> = emptyList(),
     ): String = JSONObject()
         .put("schemaVersion", SCHEMA_VERSION)
         .put("exportedAt", System.currentTimeMillis())
@@ -307,7 +314,19 @@ object RulesCodec {
         .put(CONFIG_BROWSER_PKG, browserPkg)
         .put(CONFIG_RULES_ENABLED, rulesEnabled)
         .put(CONFIG_ROOT_BOOST, rootBoost)
+        .put(CONFIG_COPY_BLOCKLIST, JSONArray().apply { copyBlocklist.forEach { put(it) } })
         .toString()
+
+    /** 复制直达黑名单，缺省空表（= 所有应用都触发）。 */
+    fun copyBlocklistOf(json: String?): List<String> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val array = JSONObject(json).optJSONArray(CONFIG_COPY_BLOCKLIST) ?: return emptyList()
+            (0 until array.length()).mapNotNull { index ->
+                array.optString(index, "").takeIf { it.isNotBlank() }
+            }
+        }.getOrDefault(emptyList())
+    }
 
     /** 是否用 root 加速启动，缺省 false。 */
     fun rootBoostOf(json: String?): Boolean {
