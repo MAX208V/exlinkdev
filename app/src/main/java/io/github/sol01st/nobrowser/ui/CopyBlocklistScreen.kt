@@ -26,7 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,8 +46,9 @@ import io.github.sol01st.nobrowser.core.CopyBlockEntry
 import io.github.sol01st.nobrowser.data.InstalledApps
 import io.github.sol01st.nobrowser.data.RuleStore
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.InputField
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.basic.SearchBar
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -58,8 +58,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 语义只有一条：**表里的应用复制内容时什么都不弹**（气泡、标准/实时通知、超级岛一起）。
  * 空表 = 不限制，所以这个功能默认是「关」的，不配就和以前一模一样。
  *
- * 界面只放**已经在黑名单里**的应用，加应用走右下角的 +：那里是一份候选列表（已拉黑的
- * 不再出现），勾完点右上角「拉黑」才落盘。这样「在列表里 = 已拉黑」，不用拿开关二次判断。
+ * 界面只放**已经在黑名单里**的应用，加应用走右下角的 +：那里是独立的一页
+ * （[CopyBlockPickerScreen]），所以进出走的是和别的二级页一样的横向推入/推出动画。
  *
  * 每条记录都带着**保存那一刻的应用名**（[CopyBlockEntry.label]）：应用还在时界面用实时名字，
  * 卸载后就用这份快照，于是「已卸载」那一栏也不会只剩一串包名。
@@ -68,18 +68,15 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 判定在 App 进程做，改完下一次复制就生效，不用重启宿主。
  * 只影响复制直达，和点击链接的接管（HookEngine 那套）没有任何关系。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun CopyBlocklistScreen(store: RuleStore, onBack: () -> Unit) {
+fun CopyBlocklistScreen(store: RuleStore, onAddApps: () -> Unit, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
     val context = LocalContext.current
     // 本机应用列表读一次就够：页面开着的时候不会变，真变了退出再进
     val installed = remember { InstalledApps.load(context) }
     val liveLabels = remember(installed) { installed.associate { it.pkg to it.label } }
     var blocked by remember { mutableStateOf(store.loadCopyBlocklist().associateBy { it.pkg }) }
-
-    // 加应用那一页的临时状态：只有点「拉黑」才写进 blocked
-    var picking by remember { mutableStateOf(false) }
-    var pickQuery by remember { mutableStateOf("") }
-    var picked by remember { mutableStateOf(emptySet<String>()) }
 
     fun persist(next: Map<String, CopyBlockEntry>) {
         blocked = next
@@ -101,96 +98,19 @@ fun CopyBlocklistScreen(store: RuleStore, onBack: () -> Unit) {
         if (changed) persist(next)
     }
 
-    // 返回键：在加应用那一页时先退回来，不再一按就离开黑名单
-    BackHandler {
-        if (picking) {
-            picking = false
-            picked = emptySet()
-            pickQuery = ""
-        } else {
-            onBack()
-        }
-    }
-
-    fun blockPicked() {
-        if (picked.isEmpty()) {
-            HintState.show("先勾选要拉黑的应用")
-            return
-        }
-        val next = blocked.toMutableMap()
-        picked.forEach { pkg ->
-            next[pkg] = CopyBlockEntry(pkg, liveLabels[pkg] ?: "")
-        }
-        val count = picked.size
-        persist(next)
-        picked = emptySet()
-        picking = false
-        HintState.show("已拉黑 $count 个应用")
-    }
-
     fun unblock(pkg: String) {
         persist(blocked - pkg)
         HintState.show("已移出黑名单")
     }
 
-    if (picking) {
-        // 候选只有「还没拉黑」的：已经在表里的再勾一次没有意义
-        BlockPicker(
-            candidates = installed.filter { it.pkg !in blocked },
-            query = pickQuery,
-            onQueryChange = { pickQuery = it },
-            picked = picked,
-            onToggle = { pkg ->
-                picked = if (pkg in picked) picked - pkg else picked + pkg
-            },
-            onToggleAll = { select ->
-                val keys = installed
-                    .filter { it.pkg !in blocked }
-                    .filter {
-                        pickQuery.isBlank() ||
-                            it.label.contains(pickQuery, true) ||
-                            it.pkg.contains(pickQuery, true)
-                    }
-                    .map { it.pkg }
-                    .toSet()
-                picked = if (select) picked + keys else picked - keys
-            },
-            onConfirm = { blockPicked() },
-            onBack = {
-                picking = false
-                picked = emptySet()
-                pickQuery = ""
-            },
-        )
-    } else {
-        BlocklistPage(
-            entries = blocked.values.toList(),
-            liveLabels = liveLabels,
-            onUnblock = { pkg -> unblock(pkg) },
-            onAdd = { picking = true },
-            onBack = onBack,
-        )
-    }
-}
-
-/** 黑名单本体：只列已拉黑的应用，右下角 + 进候选页。 */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun BlocklistPage(
-    entries: List<CopyBlockEntry>,
-    liveLabels: Map<String, String>,
-    onUnblock: (String) -> Unit,
-    onAdd: () -> Unit,
-    onBack: () -> Unit,
-) {
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
     // 正红：提示「这个应用已经不在了」，深色底上用稍亮一档，否则会发闷
     val uninstalledColor = if (LocalDarkTheme.current) Color(0xFFEF5350) else Color(0xFFD93A32)
 
     // 装了的应用按实时名字排，卸载的按快照名字，混在一起也不难看
-    val shown = remember(entries, liveLabels) {
-        entries.sortedBy { liveLabels[it.pkg] ?: it.label.ifBlank { it.pkg } }
+    val shown = remember(blocked, liveLabels) {
+        blocked.values.sortedBy { liveLabels[it.pkg] ?: it.label.ifBlank { it.pkg } }
     }
 
     NxbPageScaffold(
@@ -262,7 +182,7 @@ private fun BlocklistPage(
                             pkg = entry.pkg,
                             uninstalled = name == null,
                             uninstalledColor = uninstalledColor,
-                            onUnblock = { onUnblock(entry.pkg) },
+                            onUnblock = { unblock(entry.pkg) },
                         )
                     }
                 }
@@ -272,8 +192,191 @@ private fun BlocklistPage(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 20.dp, bottom = listBottomPadding(extra = 8.dp)),
-                onClick = onAdd,
+                onClick = onAddApps,
             )
+        }
+    }
+}
+
+/**
+ * 添加应用页：候选 = 还没拉黑的已安装应用，勾完点右上角「拉黑」才写盘。
+ *
+ * 单独一个路由（[Route.CopyBlockPicker]），进出用 AppRoot 那套横滑转场，
+ * 和设置里的其它二级页一致。
+ */
+@Composable
+fun CopyBlockPickerScreen(store: RuleStore, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val installed = remember { InstalledApps.load(context) }
+    val liveLabels = remember(installed) { installed.associate { it.pkg to it.label } }
+    // 已拉黑的不作候选：在表里的再勾一次没有意义
+    val blocked = remember { store.loadCopyBlocklist().map { it.pkg }.toSet() }
+    val candidates = remember(installed, blocked) { installed.filter { it.pkg !in blocked } }
+
+    var query by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf(emptySet<String>()) }
+
+    val listState = rememberLazyListState()
+    val scrollBehavior = MiuixScrollBehavior()
+
+    val shown = remember(candidates, query) {
+        candidates
+            .filter {
+                query.isBlank() ||
+                    it.label.contains(query, true) ||
+                    it.pkg.contains(query, true)
+            }
+            .sortedBy { it.label }
+    }
+
+    fun confirm() {
+        if (picked.isEmpty()) {
+            HintState.show("先勾选要拉黑的应用")
+            return
+        }
+        val next = store.loadCopyBlocklist().associateBy { it.pkg }.toMutableMap()
+        picked.forEach { pkg ->
+            if (pkg !in next) next[pkg] = CopyBlockEntry(pkg, liveLabels[pkg] ?: "")
+        }
+        val count = picked.size
+        store.saveCopyBlocklist(next.values.toList())
+        HintState.show("已拉黑 $count 个应用")
+        onBack()
+    }
+
+    NxbPageScaffold(
+        title = "选择应用",
+        largeTitle = "选择应用",
+        subtitle = "勾选后点右上角「拉黑」",
+        scrollBehavior = scrollBehavior,
+        navigationIcon = {
+            GlassIconButton(onClick = onBack) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+            }
+        },
+        actions = {
+            val keys = shown.map { it.pkg }.toSet()
+            val allPicked = keys.isNotEmpty() && picked.containsAll(keys)
+            // 两个都用文字：这里出现的图标都得靠猜
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BarChip(if (allPicked) "全不选" else "全选") {
+                    picked = if (allPicked) picked - keys else picked + keys
+                }
+                BarChip("拉黑", primary = true) { confirm() }
+            }
+        },
+    ) { barHeight ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(scrollBehavior.nestedScrollConnection),
+            contentPadding = PaddingValues(
+                start = 0.dp,
+                end = 0.dp,
+                top = barHeight + 10.dp,
+                bottom = listBottomPadding(),
+            ),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            item {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    AppText(
+                        if (picked.isEmpty()) {
+                            "选中的应用拉黑后，复制内容不再弹出提示"
+                        } else {
+                            "已选 ${picked.size} 个应用"
+                        },
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    AppText(
+                        "已在黑名单里的应用不会出现在这里。",
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+            }
+
+            item {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
+                    // 官方 SearchBar：胶囊底 + 放大镜 + 输入后自带清除钮，和规则页一致
+                    SearchBar(
+                        inputField = {
+                            InputField(
+                                query = query,
+                                onQueryChange = { query = it },
+                                onSearch = { },
+                                expanded = false,
+                                onExpandedChange = { },
+                                label = "搜索应用名或包名",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        },
+                        expanded = false,
+                        onExpandedChange = { },
+                    ) { }
+                }
+            }
+
+            if (shown.isEmpty()) {
+                item {
+                    AppText(
+                        if (query.isBlank()) "所有应用都已在黑名单里" else "没有匹配的应用",
+                        fontSize = 13.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+
+            items(shown, key = { it.pkg }) { item ->
+                val on = item.pkg in picked
+                NxbCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    cornerRadius = 18.dp,
+                    onClick = {
+                        picked = if (on) picked - item.pkg else picked + item.pkg
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                if (on) {
+                                    MiuixTheme.colorScheme.primary.copy(alpha = 0.10f)
+                                } else {
+                                    Color.Transparent
+                                },
+                            )
+                            .padding(start = 14.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PickCircle(on)
+                        Spacer(Modifier.width(12.dp))
+                        AppIcon(item.pkg, size = 36.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            AppText(item.label, fontSize = 15.sp, maxLines = 1)
+                            Spacer(Modifier.height(2.dp))
+                            AppText(
+                                item.pkg,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -333,162 +436,6 @@ private fun BlockedRow(
                 fontWeight = FontWeight.Medium,
                 color = MiuixTheme.colorScheme.primary,
             )
-        }
-    }
-}
-
-/** 加应用页：候选 = 还没拉黑的已安装应用，勾完点右上角「拉黑」才生效。 */
-@Composable
-private fun BlockPicker(
-    candidates: List<InstalledApps.Item>,
-    query: String,
-    onQueryChange: (String) -> Unit,
-    picked: Set<String>,
-    onToggle: (String) -> Unit,
-    onToggleAll: (Boolean) -> Unit,
-    onConfirm: () -> Unit,
-    onBack: () -> Unit,
-) {
-    val listState = rememberLazyListState()
-    val scrollBehavior = MiuixScrollBehavior()
-
-    val shown = remember(candidates, query) {
-        candidates
-            .filter {
-                query.isBlank() ||
-                    it.label.contains(query, true) ||
-                    it.pkg.contains(query, true)
-            }
-            .sortedBy { it.label }
-    }
-
-    NxbPageScaffold(
-        title = "选择应用",
-        largeTitle = "选择应用",
-        subtitle = "勾选后点右上角「拉黑」",
-        scrollBehavior = scrollBehavior,
-        navigationIcon = {
-            GlassIconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "返回")
-            }
-        },
-        actions = {
-            val keys = shown.map { it.pkg }.toSet()
-            val allPicked = keys.isNotEmpty() && picked.containsAll(keys)
-            // 两个都用文字：这里出现的图标都得靠猜
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BarChip(if (allPicked) "全不选" else "全选") { onToggleAll(!allPicked) }
-                BarChip("拉黑", primary = true, onClick = onConfirm)
-            }
-        },
-    ) { barHeight ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .nestedScroll(scrollBehavior.nestedScrollConnection),
-            contentPadding = PaddingValues(
-                start = 0.dp,
-                end = 0.dp,
-                top = barHeight + 10.dp,
-                bottom = listBottomPadding(),
-            ),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            item {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                ) {
-                    AppText(
-                        if (picked.isEmpty()) {
-                            "选中的应用拉黑后，复制内容不再弹出提示"
-                        } else {
-                            "已选 ${picked.size} 个应用"
-                        },
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    AppText(
-                        "已在黑名单里的应用不会出现在这里。",
-                        fontSize = 12.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                }
-            }
-
-            item {
-                TextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    label = "搜索应用名或包名",
-                    useLabelAsPlaceholder = true,
-                    singleLine = true,
-                    leadingIcon = {
-                        Icon(
-                            Icons.Default.Search,
-                            contentDescription = null,
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                )
-            }
-
-            if (shown.isEmpty()) {
-                item {
-                    AppText(
-                        if (query.isBlank()) "所有应用都已在黑名单里" else "没有匹配的应用",
-                        fontSize = 13.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
-            }
-
-            items(shown, key = { it.pkg }) { item ->
-                val on = item.pkg in picked
-                NxbCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp),
-                    cornerRadius = 18.dp,
-                    onClick = { onToggle(item.pkg) },
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                if (on) {
-                                    MiuixTheme.colorScheme.primary.copy(alpha = 0.10f)
-                                } else {
-                                    Color.Transparent
-                                },
-                            )
-                            .padding(start = 14.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        PickCircle(on)
-                        Spacer(Modifier.width(12.dp))
-                        AppIcon(item.pkg, size = 36.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            AppText(item.label, fontSize = 15.sp, maxLines = 1)
-                            Spacer(Modifier.height(2.dp))
-                            AppText(
-                                item.pkg,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }

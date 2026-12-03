@@ -104,7 +104,16 @@ private fun Route.saveKey(): String = when (this) {
     Route.ExportRules -> "exportRules"
     Route.Notice -> "notice"
     Route.CopyBlocklist -> "copyBlocklist"
+    Route.CopyBlockPicker -> "copyBlockPicker"
     is Route.Edit -> "edit:" + pkg
+}
+
+/** 路由深度：决定转场方向（深的一定从右侧推入，浅的一定反向推出）。 */
+private fun Route.depth(): Int = when (this) {
+    Route.Root -> 0
+    // 黑名单里的「添加应用」是三级页，从黑名单页进入也要算前进
+    Route.CopyBlockPicker -> 2
+    else -> 1
 }
 
 sealed interface Route {
@@ -127,6 +136,9 @@ sealed interface Route {
 
     /** 复制直达黑名单：这些应用复制内容时不弹气泡与通知。 */
     data object CopyBlocklist : Route
+
+    /** 黑名单的「添加应用」页：勾选若干应用后批量拉黑。 */
+    data object CopyBlockPicker : Route
 
     /** 导出规则页：勾选接管应用与直达规则，导出一份 JSON。 */
     data object ExportRules : Route
@@ -471,8 +483,8 @@ fun AppRoot() {
             AnimatedContent(
                 targetState = route,
                 transitionSpec = {
-                    // 横滑推进：进二级页时新页从右侧推入，返回时反向推出
-                    val forward = initialState is Route.Root
+                    // 横滑推进：往深一层走新页从右侧推入，往回走反向推出
+                    val forward = targetState.depth() > initialState.depth()
                     if (forward) {
                         (
                             slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it } +
@@ -612,7 +624,13 @@ fun AppRoot() {
 
                     is Route.CopyBlocklist -> CopyBlocklistScreen(
                         store = store,
+                        onAddApps = { route = Route.CopyBlockPicker },
                         onBack = { route = Route.Root },
+                    )
+
+                    is Route.CopyBlockPicker -> CopyBlockPickerScreen(
+                        store = store,
+                        onBack = { route = Route.CopyBlocklist },
                     )
 
                     is Route.About -> AboutScreen(onBack = { route = Route.Root })
