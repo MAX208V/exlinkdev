@@ -234,6 +234,10 @@ class BubbleOverlayService : Service() {
         val enterSlide = (ENTER_SLIDE_DP * density).toInt()
         introBaseX = lp.x
         lp.x = introBaseX - enterSlide
+        // 先铺浅色初值：addView 那一帧就已经是透明的最小态，不会以终态闪一下再回退
+        row.alpha = 0f
+        row.scaleX = ENTER_SCALE_START
+        row.scaleY = ENTER_SCALE_START
 
         runCatching { windowManager.addView(row, lp) }.onSuccess {
             bubble = row
@@ -246,7 +250,7 @@ class BubbleOverlayService : Service() {
             introAnims = listOf(
                 android.animation.ValueAnimator.ofInt(introBaseX - enterSlide, introBaseX).apply {
                     duration = ENTER_MS
-                    interpolator = DecelerateInterpolator(1.6f)
+                    interpolator = DecelerateInterpolator(1.2f)
                     addUpdateListener { a ->
                         lp.x = a.animatedValue as Int
                         runCatching { windowManager.updateViewLayout(row, lp) }
@@ -254,7 +258,7 @@ class BubbleOverlayService : Service() {
                     start()
                 },
                 android.animation.ObjectAnimator.ofFloat(row, View.ALPHA, 0f, 1f).apply {
-                    duration = ENTER_MS
+                    duration = ENTER_FADE_MS
                     interpolator = DecelerateInterpolator(1.3f)
                     start()
                 },
@@ -263,7 +267,7 @@ class BubbleOverlayService : Service() {
                     android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, ENTER_SCALE_START, 1f),
                     android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, ENTER_SCALE_START, 1f),
                 ).apply {
-                    duration = ENTER_MS - 60L
+                    duration = ENTER_FADE_MS
                     interpolator = DecelerateInterpolator(1.4f)
                     start()
                 },
@@ -499,7 +503,6 @@ class BubbleOverlayService : Service() {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
                     downRawY = event.rawY
-                    baseX = params?.x ?: 0
                     baseY = params?.y ?: 0
                     armed = false
                     dragging = false
@@ -508,6 +511,8 @@ class BubbleOverlayService : Service() {
                     // 注意只动 scaleX/scaleY，别碰 isPressed —— dispatchTouchEvent 先跑
                     // OnTouchListener、再跑 onTouchEvent，提前清掉 PFLAG_PRESSED 会吃掉 onClick。
                     settleIntro(view)
+                    // 入场位移可能还没跑完：复位之后才记基准 x，否则回弹会停在屏幕外一截
+                    baseX = params?.x ?: 0
                     view.animate()
                         .scaleX(0.96f)
                         .scaleY(0.96f)
@@ -1051,7 +1056,9 @@ class BubbleOverlayService : Service() {
         private const val SHOW_MILLIS = 5000L
         /** 入场：照 LinkGo 胶囊「从贴边侧滑回来 + 淡入」，位移距离与时长。 */
         private const val ENTER_SLIDE_DP = 28
-        private const val ENTER_MS = 240L
+        private const val ENTER_MS = 250L
+        /** 淡入与缩放比位移先收尾：位移还在走、透明度已经到 1，观感更「稳」而不是一起停。 */
+        private const val ENTER_FADE_MS = 200L
         private const val ENTER_SCALE_START = 0.96f
 
         @Volatile
