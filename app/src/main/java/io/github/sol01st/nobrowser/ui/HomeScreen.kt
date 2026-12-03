@@ -260,8 +260,13 @@ fun HomeScreen(
                     )
                     GroupDivider()
                     BasicComponent(
-                        title = "只想保留点击选择",
-                        summary = "去「规则」页关掉「规则总开关」，复制直达暂停；点链接仍然弹胶囊选择或直接系统浏览器打开；「规则」也可以选择触发来源仅点击/仅复制",
+                        title = "两条链路各管各的",
+                        summary = "接管应用决定点链接时弹不弹胶囊，复制直达黑名单决定复制后弹不弹气泡，相互独立。",
+                    )
+                    GroupDivider()
+                    BasicComponent(
+                        title = "点击胶囊的动作",
+                        summary = "开启「询问」时，点击链接唤起胶囊：左侧图标单击用内置浏览器，长按拖动；右侧图标单击跳转规则目标应用，长按使用系统浏览器。",
                     )
                 }
             }
@@ -315,7 +320,7 @@ private fun StatusHeroCard(
                 color = tone.accent,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .offset(x = (-8).dp, y = (-8).dp)
+                    .offset(x = (-4).dp, y = (-8).dp)
                     .size(84.dp),
             )
             Column(
