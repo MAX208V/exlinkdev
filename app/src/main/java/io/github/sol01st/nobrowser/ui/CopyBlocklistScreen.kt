@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,7 +22,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -111,6 +114,9 @@ fun CopyBlocklistScreen(store: RuleStore, onBack: () -> Unit) {
 
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
+    // 低饱和红：提示「这个应用已经不在了」，但不抢标题的颜色。
+    // 深色底上要再亮一点，否则 #C99C9C 这种亮度快接近灰字了，看不出是红色。
+    val uninstalledColor = if (LocalDarkTheme.current) Color(0xFFCE8282) else Color(0xFFB26A6A)
 
     NxbPageScaffold(
         title = "黑名单",
@@ -182,14 +188,6 @@ fun CopyBlocklistScreen(store: RuleStore, onBack: () -> Unit) {
             }
 
             if (missing.isNotEmpty()) {
-                item {
-                    AppText(
-                        "已卸载",
-                        fontSize = 12.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.padding(start = 28.dp, top = 8.dp, bottom = 2.dp),
-                    )
-                }
                 items(missing, key = { "missing:" + it.pkg }) { entry ->
                     NxbCard(
                         modifier = Modifier
@@ -198,11 +196,31 @@ fun CopyBlocklistScreen(store: RuleStore, onBack: () -> Unit) {
                         cornerRadius = 18.dp,
                         onClick = { persist(selected - entry.pkg) },
                     ) {
-                        BasicComponent(
-                            // 快照没记到名字的老数据（升级前只存了包名）只能退回包名
-                            title = entry.label.ifBlank { entry.pkg },
-                            summary = "已卸载 · 点一下移出黑名单",
-                        )
+                        // 这一行是自绘的：BasicComponent 的 summary 只收纯文本，
+                        // 没法只把「已卸载」三个字染成低饱和红。
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                AppText(
+                                    // 快照没记到名字的老数据（升级前只存了包名）只能退回包名
+                                    entry.label.ifBlank { entry.pkg },
+                                    fontSize = 15.sp,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Row {
+                                    AppText("已卸载", fontSize = 12.sp, color = uninstalledColor)
+                                    AppText(
+                                        " · 点一下移出黑名单",
+                                        fontSize = 12.sp,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
