@@ -34,6 +34,16 @@ class ChooserPosProvider : ContentProvider() {
     private var lastOfferText: String = ""
     private var lastOfferAt: Long = 0L
 
+    /**
+     * 最近一次「带来源」的复制请求。
+     *
+     * 用来给同一段文本的无来源重复请求补上调用方：system_server 里如果是旧版模块代码，
+     * 它上报时没有 sources，但同一段文本的带来源请求几毫秒前刚来过。
+     */
+    private var lastSourceText: String = ""
+    private var lastSources: List<String> = emptyList()
+    private var lastSourceAt: Long = 0L
+
     override fun onCreate(): Boolean = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
@@ -160,14 +170,21 @@ class ChooserPosProvider : ContentProvider() {
 
     private fun logFile(ctx: android.content.Context) = java.io.File(ctx.filesDir, "hook.log")
 
-    /** 追加一行日志；超过 256 KB 时只留后半截，避免无限增长。 */
+    /** 删除一行日志；超过 256 KB 时只留后半截，避免无限增长。 */
     /**
      * 复制触发的完整判定：总开关 → 黑名单 → 命中规则 / 像不像链接 → 弹气泡 + 通知。
      *
      * 放在 app 进程是因为这里能直接读 SharedPreferences，不需要跨进程问配置。
      *
-     * [sources] 是调用方 uid 对应的全部包名（共享 uid 会有多个）；空表示没查到来源，
-     * 这时黑名单无从判断，按放行处理——宁可多弹一次，也不要把功能做成静默失效。
+     * [sources] 是调用方 uid 对应的全部包名（共享 uid 会有多个）；空表示没查到来源。
+     *
+     * 来源会丢的情况只有一种：system_server 里跑的是**安装新包之前的旧模块代码**
+     * （模块 dex 在系统启动时注入，装 APK 不会热更新它），旧代码不带 sources，
+     * 于是同一个复制会先来一条带来源的（应用通道）、再来一条不带来源的（系统通道）。
+     * 两条都放行就会「黑名单白配了」——原来就是这样漏过去的。
+     *
+     * 现在的处理：带来源的那条记进 [lastSources]（按文本，2 秒有效），随后那条没来源的
+     * 用它补上；实在补不到、而黑名单又非空时按拦截算，宁可这一次不弹，也不让配置形同虚设。
      */
     private fun offerClipboard(ctx: Context, text: String, sources: List<String>): Boolean {
         val now = System.currentTimeMillis()
@@ -175,16 +192,27 @@ class ChooserPosProvider : ContentProvider() {
         lastOfferText = text
         lastOfferAt = now
 
+        // 记下来源，供同一段文本的「无来源」重复请求复用
+        if (sources.isNotEmpty()) {
+            lastSourceText = text
+            lastSources = sources
+            lastSourceAt = now
+        }
+        val effective = sources.ifEmpty {
+            if (text == lastSourceText && now - lastSourceAt < SOURCE_CACHE_MS) lastSources else emptyList()
+        }
+
         val store = RuleStore(ctx)
         // 规则总开关关闭 = 复制后什么都不弹（气泡 / 标准 / 实时 / 超级岛一起）
         if (!store.loadRulesEnabled()) return false
         // 黑名单：列表内的应用什么都不弹。空表 = 不限制，与加这个功能之前完全一致。
         val blocked = store.loadCopyBlocklist().mapTo(HashSet()) { it.pkg }
-        if (blocked.isNotEmpty() && sources.any { it in blocked }) {
+        if (blocked.isNotEmpty() && (effective.isEmpty() || effective.any { it in blocked })) {
             HookLogFile.append(
                 ctx,
                 "offer",
-                "skip(blocklist) src=" + sources.joinToString(",") + " len=" + text.length,
+                "skip(blocklist) src=" + effective.joinToString(",").ifBlank { "unknown" } +
+                    " len=" + text.length,
             )
             return false
         }
@@ -283,6 +311,9 @@ class ChooserPosProvider : ContentProvider() {
         /** 同一链接 1.5 秒内只弹一次气泡。 */
         private const val SHOW_DEDUP_MS = 1500L
         private const val OFFER_DEDUP_MS = 1500L
+
+        /** 无来源请求回查「最近一次带来源请求」的时间窗。 */
+        private const val SOURCE_CACHE_MS = 2000L
 
         private const val LOG_MAX_BYTES = 256L * 1024
         private const val LOG_KEEP_LINES = 2000

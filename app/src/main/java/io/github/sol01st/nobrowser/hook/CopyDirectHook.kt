@@ -361,7 +361,9 @@ object CopyDirectHook {
                     null,
                     Bundle().apply {
                         putString("text", text)
-                        // 传给 app 进程做黑名单判定；空数组表示没查到来源（app 侧按放行处理）
+                        // 数组给新版读，单值给「读不到数组」的路径兜底：
+                        // 实测有请求能打印出来源、provider 端 getStringArray 却是空的情况。
+                        putString("source", sources.firstOrNull().orEmpty())
                         putStringArray("sources", sources)
                     },
                 )
