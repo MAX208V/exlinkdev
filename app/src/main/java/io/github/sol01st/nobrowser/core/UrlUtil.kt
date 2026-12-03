@@ -470,12 +470,20 @@ object UrlUtil {
                         }.getOrNull()
                     }
                 } else if (code == 200 && hops < maxHops - 1) {
-                    // 有些短链服务直接回 200 + 页面内跳转，正文里读一小段就够判断
+                    // 有些短链服务直接回 200 + 页面内跳转，正文里读一小段就够判断。
+                    // 必须循环读到 EOF 或读满缓冲：BufferedReader.read(char[]) 一次只返回
+                    // 底层 read 解出来的那点字符（淘宝 m.tb.cn 实测只有 655 个），
+                    // 而 `var url = '…goofish…'` 出现在 1300 字符之后，只读一次永远抓不到。
                     val body = runCatching {
                         conn.inputStream.bufferedReader().use { r ->
                             val buf = CharArray(8192)
-                            val n = r.read(buf)
-                            if (n > 0) String(buf, 0, n) else ""
+                            var total = 0
+                            while (total < buf.size) {
+                                val n = r.read(buf, total, buf.size - total)
+                                if (n <= 0) break
+                                total += n
+                            }
+                            if (total > 0) String(buf, 0, total) else ""
                         }
                     }.getOrDefault("")
                     next = parseHtmlRedirect(body)

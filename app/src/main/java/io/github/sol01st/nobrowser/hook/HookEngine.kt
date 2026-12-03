@@ -347,12 +347,16 @@ internal object HookEngine {
             Thread {
                 val expanded = UrlUtil.followRedirects(openUrl)
                 var rule = hit
+                // 展开后重新匹配：短链本身看不出目标（m.tb.cn 既可能是淘宝商品，也可能是闲鱼分享），
+                // 必须拿**展开后的真实地址**去匹配。以前是拿旧规则套出来的模板结果去匹配，
+                // 命中闲鱼规则时地址已经是 taobao://…h5Url=<编码后的闲鱼地址>，提取正则再也匹配不上。
+                if (expanded != openUrl && hit.redistribute) {
+                    val other = UrlUtil.matchDispatch(expanded, dispatchRules, DispatchRule.FROM_CLICK)
+                    if (other != null && other !== hit) rule = other
+                }
                 // 捕获组取不到时 expandDispatch 返回空串，这里回退到展开后的地址：
                 // 拿「spuId=」这种残废模板去启动，目标应用只会自己再跳一次浏览器。
-                val finalUrl = UrlUtil.expandDispatch(expanded, hit).ifBlank { expanded }
-                if (expanded != openUrl && hit.redistribute) {
-                    UrlUtil.matchDispatch(finalUrl, dispatchRules, DispatchRule.FROM_CLICK)?.let { rule = it }
-                }
+                val finalUrl = UrlUtil.expandDispatch(expanded, rule).ifBlank { expanded }
                 val target = rule
                 activity.runOnUiThread {
                     if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread

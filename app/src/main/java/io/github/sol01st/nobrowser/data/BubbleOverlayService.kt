@@ -688,9 +688,17 @@ class BubbleOverlayService : Service() {
             if (rule != null && rule.resolve302 && uri.startsWith("http", true)) {
                 Thread {
                     val expanded = UrlUtil.followRedirects(uri)
-                    val finalUrl = UrlUtil.expandDispatch(expanded, rule, text)
+                    // 和真正点击时的 open() 走同一条计算路径：先按展开后的地址重新匹配，
+                    // 命中别的规则就用新规则展开。只按原规则展开会把「淘宝短链 → 闲鱼」
+                    // 打成 taobao://…h5Url=闲鱼地址，日志看着对、点下去不对。
+                    val next = if (rule.redistribute && expanded != uri) {
+                        UrlUtil.matchDispatch(expanded, rules, DispatchRule.FROM_COPY) ?: rule
+                    } else {
+                        rule
+                    }
+                    val finalUrl = UrlUtil.expandDispatch(expanded, next, text)
                     dbg(
-                        "expand $uri -> $expanded -> " +
+                        "expand $uri -> $expanded -> ${next.name}/" +
                             (finalUrl.ifBlank { "(捕获组为空，会回退当前链接)" }),
                     )
                 }.apply { isDaemon = true }.start()
