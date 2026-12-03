@@ -114,9 +114,8 @@ fun CopyBlocklistScreen(store: RuleStore, onBack: () -> Unit) {
 
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
-    // 低饱和红：提示「这个应用已经不在了」，但不抢标题的颜色。
-    // 深色底上要再亮一点，否则 #C99C9C 这种亮度快接近灰字了，看不出是红色。
-    val uninstalledColor = if (LocalDarkTheme.current) Color(0xFFCE8282) else Color(0xFFB26A6A)
+    // 正红：提示「这个应用已经不在了」，深色底上用稍亮一档，否则会发闷
+    val uninstalledColor = if (LocalDarkTheme.current) Color(0xFFEF5350) else Color(0xFFD93A32)
 
     NxbPageScaffold(
         title = "黑名单",
