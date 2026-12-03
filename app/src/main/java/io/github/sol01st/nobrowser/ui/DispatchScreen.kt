@@ -2,8 +2,6 @@ package io.github.sol01st.nobrowser.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.alpha
-import top.yukonga.miuix.kmp.basic.InputField
-import top.yukonga.miuix.kmp.basic.SearchBar
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.shadow
@@ -926,21 +924,11 @@ fun DispatchScreen(
                         Column(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
                             // 官方 SearchBar：胶囊底 + 放大镜 + 自带 SearchCleanup 清除钮，
                             // 样式和系统搜索框一致，不用自己拼 × 图标
-                            SearchBar(
-                                inputField = {
-                                    InputField(
-                                        query = search,
-                                        onQueryChange = { search = it },
-                                        onSearch = { },
-                                        expanded = false,
-                                        onExpandedChange = { },
-                                        label = "搜索名称或域名",
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                },
-                                expanded = false,
-                                onExpandedChange = { },
-                            ) { }
+                            AppSearchBar(
+                                query = search,
+                                onQueryChange = { search = it },
+                                placeholder = "搜索名称或域名",
+                            )
                         }
                     }
 
@@ -1737,12 +1725,10 @@ private fun AppPickerDialog(
             }
         }
         Spacer(Modifier.height(8.dp))
-        TextField(
-            value = query,
-            onValueChange = { query = it },
-            label = "搜索应用名或包名",
-            useLabelAsPlaceholder = true,
-            singleLine = true,
+        // 统一搜索框：胶囊底 + 放大镜 + 输入后自带的清除钮
+        AppSearchBar(
+            query = query,
+            onQueryChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))

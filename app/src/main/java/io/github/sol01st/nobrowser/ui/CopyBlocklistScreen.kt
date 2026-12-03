@@ -46,9 +46,7 @@ import io.github.sol01st.nobrowser.core.CopyBlockEntry
 import io.github.sol01st.nobrowser.data.InstalledApps
 import io.github.sol01st.nobrowser.data.RuleStore
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.InputField
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.SearchBar
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -306,22 +304,8 @@ fun CopyBlockPickerScreen(store: RuleStore, onBack: () -> Unit) {
 
             item {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
-                    // 官方 SearchBar：胶囊底 + 放大镜 + 输入后自带清除钮，和规则页一致
-                    SearchBar(
-                        inputField = {
-                            InputField(
-                                query = query,
-                                onQueryChange = { query = it },
-                                onSearch = { },
-                                expanded = false,
-                                onExpandedChange = { },
-                                label = "搜索应用名或包名",
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        },
-                        expanded = false,
-                        onExpandedChange = { },
-                    ) { }
+                    // 与规则页、添加应用页共用同一个搜索框
+                    AppSearchBar(query = query, onQueryChange = { query = it })
                 }
             }
 

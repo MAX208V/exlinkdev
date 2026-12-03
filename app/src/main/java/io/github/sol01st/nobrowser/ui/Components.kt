@@ -63,6 +63,8 @@ import top.yukonga.miuix.kmp.basic.RadioButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.InputField
+import top.yukonga.miuix.kmp.basic.SearchBar
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -143,6 +145,39 @@ fun rememberTapHaptics(): () -> Unit {
 @Composable
 fun listBottomPadding(extra: Dp = 12.dp): Dp =
     WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + extra
+
+/**
+ * 统一搜索框：Miuix 官方 [SearchBar] + [InputField]。
+ *
+ * 胶囊底 + 放大镜 + 输入后自带清除钮（SearchCleanup），和系统搜索框一致。
+ * 应用自己拼 TextField 会到处不一致（有的有放大镜、有的没有、有的清不掉），
+ * 全项目搜索框都走这里。
+ */
+@Composable
+fun AppSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    placeholder: String = "搜索应用名或包名",
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier) {
+        SearchBar(
+            inputField = {
+                InputField(
+                    query = query,
+                    onQueryChange = onQueryChange,
+                    onSearch = { },
+                    expanded = false,
+                    onExpandedChange = { },
+                    label = placeholder,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            expanded = false,
+            onExpandedChange = { },
+        ) { }
+    }
+}
 
 
 /** 卡片描边透明度：深色下必须更明显，否则卡片和背景分不开。 */

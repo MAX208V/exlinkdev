@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,7 +39,6 @@ import io.github.sol01st.nobrowser.data.InstalledApps
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.glass.GlassIconButton
-import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -136,22 +134,13 @@ fun AddAppScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             item {
-                TextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = "搜索应用名或包名",
-                    useLabelAsPlaceholder = true,
-                    singleLine = true,
-                    leadingIcon = {
-                        Icon(
-                            Icons.Default.Search,
-                            contentDescription = null,
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        )
-                    },
+                // 和规则页、黑名单候选页同一个搜索框：胶囊底 + 放大镜 + 清除钮
+                AppSearchBar(
+                    query = query,
+                    onQueryChange = { query = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
                 )
             }
             items(list, key = { it.pkg }) { item ->
