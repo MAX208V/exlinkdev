@@ -1064,9 +1064,10 @@ internal object HookEngine {
                     scaleType = android.widget.ImageView.ScaleType.CENTER
                     contentDescription = label
                     background = bg
-                    // 上下留 7dp：图标 28 + 7×2 = 42dp，和复制气泡（22 图标 + 10×2）等高，
-                    // 之前是 10dp（48dp）显得上下偏臃肿
-                    setPadding(dp(24), dp(7), dp(24), dp(7))
+                    // 高 = 图标 28 + 上下 7×2 = 42dp，与复制气泡（22 + 10×2）等高；
+                    // 左右 24 → 14dp：原来横向留白是纵向的 3 倍多，两枚图标漂在大片白里显得空。
+                    // 按下高亮（HalfCapsuleDrawable）内侧本来就是直角、圆角只跟高度走，缩窄后自动贴合。
+                    setPadding(dp(14), dp(7), dp(14), dp(7))
                     isClickable = true
                     isFocusable = true
                     setOnClickListener {
