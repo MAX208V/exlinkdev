@@ -1262,6 +1262,8 @@ internal object HookEngine {
          * 之前拿 ACTION_UP 的 ev.x 跟右子 View 的 left 比，坐标系一错就会把左半边判成右边。
          */
         private var downOnRight = false
+        /** 右半边已经到点直接把浏览器拉起来了，UP 时不要再重复触发一次。 */
+        private var longPressFired = false
 
         /**
          * 父层已经处理过这串手势（长按 / 拖动），子 View 的点击要吞掉。
@@ -1275,11 +1277,25 @@ internal object HookEngine {
             return v
         }
 
+        /** 真正进入拖动：记一次起始窗口位置，之后每帧按相对位移跟随手指。 */
+        private fun startDrag() {
+            if (dragging) return
+            dragging = true
+            onDragStart?.invoke()
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
+
         private val longPressRunnable = Runnable {
             if (!longPressed) {
                 longPressed = true
-                // 只给触觉反馈，不位移：动起来才算拖动，静止松手才算「长按出口」
                 performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                // 右半边：到点这一下就直接跳系统浏览器，不用等松手。
+                // 左半边不动作，继续等手指越过阈值进拖动。
+                if (downOnRight) {
+                    longPressFired = true
+                    suppressClick = true
+                    onLongPressIdle?.invoke(true)
+                }
             }
         }
 
@@ -1317,6 +1333,7 @@ internal object HookEngine {
                     downRawX = ev.rawX
                     downRawY = ev.rawY
                     longPressed = false
+                    longPressFired = false
                     dragging = false
                     suppressClick = false
                     // 落点只看按下瞬间，并按屏幕横坐标与胶囊中线比较：ev.rawX 是绝对坐标，
@@ -1337,9 +1354,9 @@ internal object HookEngine {
                         if (beyond) removeCallbacks(longPressRunnable)
                     } else if (beyond && !dragging) {
                         // 长按之后移动超过阈值才算拖动
-                        dragging = true
-                        onDragStart?.invoke()
-                        parent?.requestDisallowInterceptTouchEvent(true)
+                        startDrag()
+                        downRawX = ev.rawX
+                        downRawY = ev.rawY
                     }
                 }
 
@@ -1351,7 +1368,20 @@ internal object HookEngine {
 
         override fun onTouchEvent(ev: MotionEvent): Boolean {
             when (ev.actionMasked) {
-                MotionEvent.ACTION_MOVE -> if (dragging) onDrag?.invoke(ev.rawX - downRawX, ev.rawY - downRawY)
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - downRawX
+                    val dy = ev.rawY - downRawY
+                    if (!dragging && longPressed &&
+                        (kotlin.math.abs(dx) > dragSlop || kotlin.math.abs(dy) > dragSlop)
+                    ) {
+                        // 长按已经到点、手指首次越过阈值：这一帧就开始拖。
+                        // 基准点重置到当前位置，免得胶囊一瞬间跳掉阈值那 10dp。
+                        startDrag()
+                        downRawX = ev.rawX
+                        downRawY = ev.rawY
+                    }
+                    if (dragging) onDrag?.invoke(ev.rawX - downRawX, ev.rawY - downRawY)
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     removeCallbacks(longPressRunnable)
                     if (dragging) {
@@ -1363,7 +1393,8 @@ internal object HookEngine {
                         // 长按后几乎没动：只有按在右半边才交给「系统浏览器打开」。
                         // 子 View 的点击一律吞掉，否则 up 之后它还会按普通点击再跳一次目标应用。
                         suppressClick = true
-                        onLongPressIdle?.invoke(downOnRight)
+                        // 到点那次已经跳过就不再重复（右半边）；左半边到点时不动作，这里也只是吞掉点击
+                        if (!longPressFired) onLongPressIdle?.invoke(downOnRight)
                     }
                 }
             }
