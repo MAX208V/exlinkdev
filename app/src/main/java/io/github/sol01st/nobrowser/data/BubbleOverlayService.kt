@@ -67,8 +67,16 @@ class BubbleOverlayService : Service() {
     private var lastIme = 0
     @Volatile
     private var imeBusy = false
-    /** 反射拿到过键盘高度就为 true，之后不再走 root 那条路。 */
-    private var reflectOk = false
+    /**
+     * root 通道读成功过一次就只用它。
+     *
+     * 两条通道必须互斥：反射读不到时会给出 0，root 又给出真实值，两边各写一次
+     * 就是键盘弹起时气泡上下闪。root 能明确区分「键盘不在」和「没读到」，比反射可靠。
+     */
+    @Volatile
+    private var rootImeOk = false
+    /** 反射连续读不到的次数：攒够 3 次才认定键盘真的收起了，避免单次抖动把气泡拉回原位。 */
+    private var zeroStreak = 0
     private val imeIo = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "bubble-ime").apply { isDaemon = true }
     }
@@ -317,17 +325,34 @@ class BubbleOverlayService : Service() {
         dm.heightPixels
     }.getOrDefault(resources.displayMetrics.heightPixels)
 
-    /** 主线程直接问一次键盘高度，成功就更新 lastIme（键盘顶边）。 */
-    private fun refreshImeFromReflect() {
-        if (bubble == null) return
+    /**
+     * 主线程问一次键盘高度，读到就更新 lastIme（键盘顶边）。
+     *
+     * @return true 表示这次读到了有效高度。
+     *
+     * 读不到时**不能**直接把 lastIme 写成 0：root 通道在同一轮里可能已经写进了真实值，
+     * 两边一来一回就是「键盘弹起时气泡上下闪」。这里改成连续 [IME_ZERO_CONFIRM] 次都读不到
+     * 才认定键盘收起，过滤掉键盘动画期间的空窗。
+     */
+    private fun refreshImeFromReflect(): Boolean {
+        if (bubble == null) return false
         val height = imeHeightReflect()
         val realH = screenRealHeight()
-        val top = if (height in 1..realH) realH - height else 0
-        if (height > 0) reflectOk = true
-        if (top != lastIme) {
-            lastIme = top
+        if (height in 1..realH) {
+            zeroStreak = 0
+            val top = realH - height
+            if (top != lastIme) {
+                lastIme = top
+                clampAboveIme()
+            }
+            return true
+        }
+        if (lastIme != 0 && ++zeroStreak >= IME_ZERO_CONFIRM) {
+            zeroStreak = 0
+            lastIme = 0
             clampAboveIme()
         }
+        return false
     }
 
     /**
@@ -342,8 +367,11 @@ class BubbleOverlayService : Service() {
             "dumpsys window displays 2>/dev/null | grep -m1 'type=ime'",
         ) ?: return -1
         if (!out.contains("visible=true")) return 0
-        val frame = Regex("frame=\\[\\d+,(\\d+)\\]").find(out) ?: return -1
-        return frame.groupValues[1].toIntOrNull() ?: -1
+        // 取 visibleFrame 而不是 frame：dumpsys 里 ime 的 frame=[0,0][0,0] 是空框，
+        // 真实位置在 visibleFrame=[0,1688][1156,2510]。用 frame= 的正则永远匹配到空框、
+        // 拿到 y=0，等于一直上报「没有键盘」，和反射通道一冲就是键盘弹起时气泡上下闪。
+        val m = Regex("visibleFrame=\\s*\\[\\d+,(\\d+)\\]").find(out) ?: return -1
+        return m.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: -1
     }
 
     /** 后台线程查一次键盘顶边，结果回主线程应用（su 会阻塞，不能在主线程跑）。 */
@@ -351,15 +379,17 @@ class BubbleOverlayService : Service() {
         if (imeBusy) return
         imeBusy = true
         imeIo.execute {
-            val top = runCatching {
-                if (RootShell.hasRoot()) imeTopFromRoot() else -1
-            }.getOrDefault(-1)
+            val hasRoot = runCatching { RootShell.hasRoot() }.getOrDefault(false)
+            val top = if (hasRoot) runCatching { imeTopFromRoot() }.getOrDefault(-1) else -1
             handler.post {
                 imeBusy = false
                 if (bubble == null) return@post
-                val normalized = if (top > 0) top else 0
-                if (normalized != lastIme) {
-                    lastIme = normalized
+                // root 能明确区分「键盘不在(0)」和「没读到(-1)」：没读到就保持上一次的值。
+                // 以前把 -1 一律归成 0，等于每轮把气泡按回原位一次，正是闪光的一半来源。
+                if (hasRoot && top >= 0) rootImeOk = true
+                if (top < 0) return@post
+                if (top != lastIme) {
+                    lastIme = top
                     clampAboveIme()
                 }
             }
@@ -383,18 +413,25 @@ class BubbleOverlayService : Service() {
         }
     }
 
-    /** 气泡存活期间每 400ms 让后台查一次键盘顶边，随键盘弹出 / 收起跟随。 */
+    /**
+     * 气泡存活期间定时查键盘顶边，随键盘弹出 / 收起跟随。
+     *
+     * 两条通道**互斥**：root 读成功过（[rootImeOk]）就只用 root，不再调反射。
+     * 否则反射读不到时写 0、root 写真实值，一来一回气泡就在两个位置之间闪。
+     */
     private fun startImeWatch() {
         stopImeWatch()
         val runnable = object : Runnable {
             override fun run() {
                 if (bubble == null) return
-                refreshImeFromReflect()
-                // 反射能读到高度就不用再折腾 su
-                if (!reflectOk) refreshImeFromRoot()
-                // 刚弹出的头 1 秒查得密一点：键盘刚弹起时第一次可能还是 0，避免一次可见的错位
+                if (rootImeOk) {
+                    refreshImeFromRoot()
+                } else if (!refreshImeFromReflect()) {
+                    refreshImeFromRoot()
+                }
+                // 键盘刚弹起时查得密一点；之后放慢，su + dumpsys 每轮要几十毫秒
                 val elapsed = android.os.SystemClock.elapsedRealtime() - watchStartAt
-                handler.postDelayed(this, if (elapsed < 1000L) 80L else 300L)
+                handler.postDelayed(this, if (elapsed < 1200L) 150L else 400L)
             }
         }
         imeWatch = runnable
@@ -407,6 +444,7 @@ class BubbleOverlayService : Service() {
         imeWatch?.let { handler.removeCallbacks(it) }
         imeWatch = null
         lastIme = 0
+        zeroStreak = 0
     }
 
     /** 入场动画没跑完就被按住：立刻落到终态，否则 ObjectAnimator 每帧把缩放写回去，按压看不出。 */
@@ -1094,6 +1132,9 @@ class BubbleOverlayService : Service() {
         /** 淡入与缩放比位移先收尾：位移还在走、透明度已经到 1，观感更「稳」而不是一起停。 */
         private const val ENTER_FADE_MS = 200L
         private const val ENTER_SCALE_START = 0.96f
+
+        /** 反射连续读不到几次才认定键盘真的收起（约 3 × 400ms），过滤键盘动画期间的空窗。 */
+        private const val IME_ZERO_CONFIRM = 3
 
         @Volatile
         private var instance: BubbleOverlayService? = null
