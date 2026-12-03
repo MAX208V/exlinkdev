@@ -15,6 +15,8 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
@@ -116,6 +118,12 @@ internal object HookEngine {
     @Volatile
     private var configSignature = Int.MIN_VALUE
 
+    /** 上次真正去读远程配置的时间（elapsedRealtime）。 */
+    private var lastConfigCheckAt = 0L
+
+    /** 配置检查的最小间隔：一次点击链路里 refreshConfig 会被多处触发，reloadPrefs 还要跨进程。 */
+    private val configCheckInterval = 600L
+
     private var installed = false
 
     fun onPackageLoaded(module: XposedModule, packageName: String, loader: ClassLoader) {
@@ -137,6 +145,11 @@ internal object HookEngine {
      */
     @Synchronized
     private fun refreshConfig(module: XposedModule, packageName: String) {
+        // 同一次点击里 hook 会被多方法触发，没必要每次都把远程配置重新读一遍；
+        // 600ms 内复用上一次的结果，用户改完设置等下一次点击照样能生效。
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastConfigCheckAt < configCheckInterval) return
+        lastConfigCheckAt = now
         val raw = readRawConfig(module)
         val signature = signatureOf(raw)
         if (signature == configSignature) return
@@ -359,7 +372,11 @@ internal object HookEngine {
                 val finalUrl = UrlUtil.expandDispatch(expanded, rule).ifBlank { expanded }
                 val target = rule
                 activity.runOnUiThread {
-                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                    if (activity.isFinishing || activity.isDestroyed) {
+                        // 展开要联网，慢的时候宿主可能已经退出；链接不能就这么丢掉
+                        openExternalDetached(activity, finalUrl)
+                        return@runOnUiThread
+                    }
                     deliver(activity, app, intent, finalUrl, target)
                 }
             }.start()
@@ -391,6 +408,24 @@ internal object HookEngine {
         url: String,
         destination: DispatchRule?,
     ) {
+        // 宿主不一定在 UI 线程发起 startActivity：QQ 的 WebAccelerator 就整条跑在
+        // thread_light_* 线程池里。胶囊是 Dialog、失败提示是 Toast，构造/显示都要求线程
+        // 已经有 Looper，否则直接抛 "Can't create handler inside thread ... that has not
+        // called Looper.prepare()"，异常被外层 runCatching 吞掉，而 intent 已经被拦下来，
+        // 用户看到的就是「点了没反应」。
+        //
+        // 拦截（返回 null 吞掉原跳转）已经在调用线程同步完成，这里只是选出口，
+        // 切到主线程不影响结果，也顺手把 openByRule / openExternal / Toast 都放回主线程。
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            activity.runOnUiThread {
+                if (activity.isFinishing || activity.isDestroyed) {
+                    openExternalDetached(activity, url)
+                    return@runOnUiThread
+                }
+                deliver(activity, app, origin, url, destination)
+            }
+            return
+        }
         when {
             app.askEachTime -> showChooser(activity, origin, url, destination)
             destination != null -> openByRule(activity, url, destination)
@@ -705,6 +740,24 @@ internal object HookEngine {
     }
 
     /**
+     * 宿主 Activity 已经结束时的兜底：拿 application context 直接把链接交给浏览器。
+     *
+     * 这时候走不了 [startExternalDirect]（要宿主 Activity 的 AppThread），也没有宿主的
+     * Instrumentation 可绕，只能按最普通的方式起一次 ACTION_VIEW。失败也无所谓——
+     * 至少不是静默什么都没发生。
+     */
+    private fun openExternalDetached(context: Context, url: String) {
+        runCatching {
+            val view = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(Constants.EXTRA_GUARD, true)
+            }
+            context.applicationContext.startActivity(view)
+            i("open detached (activity gone) url=$url")
+        }.onFailure { Log.w(TAG, "open external (detached) failed", it) }
+    }
+
+    /**
      * 直接用 Binder 调 ActivityTaskManager.startActivity 启动外部应用。
      *
      * QQ 把 Instrumentation 换成了自己的实现（execStartActivity 里做「即将离开QQ」确认），
@@ -994,7 +1047,11 @@ internal object HookEngine {
         url: String,
         destination: DispatchRule? = null,
     ) {
-        if (activity.isFinishing || activity.isDestroyed) return
+        if (activity.isFinishing || activity.isDestroyed) {
+            // 宿主页面已经没了：胶囊弹不出来，至少把链接交给浏览器，别吞掉
+            openExternalDetached(activity, url)
+            return
+        }
         runCatching {
             val dark = (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES

@@ -181,10 +181,11 @@ class ChooserPosProvider : ContentProvider() {
      * 来源会丢的情况只有一种：system_server 里跑的是**安装新包之前的旧模块代码**
      * （模块 dex 在系统启动时注入，装 APK 不会热更新它），旧代码不带 sources，
      * 于是同一个复制会先来一条带来源的（应用通道）、再来一条不带来源的（系统通道）。
-     * 两条都放行就会「黑名单白配了」——原来就是这样漏过去的。
      *
-     * 现在的处理：带来源的那条记进 [lastSources]（按文本，2 秒有效），随后那条没来源的
-     * 用它补上；实在补不到、而黑名单又非空时按拦截算，宁可这一次不弹，也不让配置形同虚设。
+     * 处理：带来源的那条记进 [lastSources]（按文本，2 秒有效），随后那条没来源的用它补上；
+     * 补不到就**放行**。不知道这口复制是谁做的，就不能拿黑名单去套——旧 system_server
+     * 还在跑的时候，按拦截算会让全机所有应用的复制都弹不出来，比偶尔漏拦一次严重得多。
+     * 重启一次让 system_server 换上新代码，来源就一直带着，黑名单照常生效。
      */
     private fun offerClipboard(ctx: Context, text: String, sources: List<String>): Boolean {
         val now = System.currentTimeMillis()
@@ -207,7 +208,7 @@ class ChooserPosProvider : ContentProvider() {
         if (!store.loadRulesEnabled()) return false
         // 黑名单：列表内的应用什么都不弹。空表 = 不限制，与加这个功能之前完全一致。
         val blocked = store.loadCopyBlocklist().mapTo(HashSet()) { it.pkg }
-        if (blocked.isNotEmpty() && (effective.isEmpty() || effective.any { it in blocked })) {
+        if (blocked.isNotEmpty() && effective.any { it in blocked }) {
             HookLogFile.append(
                 ctx,
                 "offer",

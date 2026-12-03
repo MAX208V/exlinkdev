@@ -267,7 +267,8 @@ class BubbleOverlayService : Service() {
                 },
                 android.animation.ObjectAnimator.ofFloat(row, View.ALPHA, 0f, 1f).apply {
                     duration = ENTER_FADE_MS
-                    interpolator = DecelerateInterpolator(1.3f)
+                    // 曲线放平（1.3→0.8）：淡入是缓慢浮现，而不是前几十毫秒就糊上来
+                    interpolator = DecelerateInterpolator(0.8f)
                     start()
                 },
                 android.animation.ObjectAnimator.ofPropertyValuesHolder(
@@ -429,9 +430,15 @@ class BubbleOverlayService : Service() {
                 } else if (!refreshImeFromReflect()) {
                     refreshImeFromRoot()
                 }
-                // 键盘刚弹起时查得密一点；之后放慢，su + dumpsys 每轮要几十毫秒
+                // 键盘刚弹起时查得密一点，跟着动画走；之后两级退避。
+                // 每轮 root 查询要 fork 一个 su + dumpsys，气泡挂 5 秒的话这样能省掉一多半。
                 val elapsed = android.os.SystemClock.elapsedRealtime() - watchStartAt
-                handler.postDelayed(this, if (elapsed < 1200L) 150L else 400L)
+                val next = when {
+                    elapsed < 1200L -> 150L
+                    elapsed < 3000L -> 500L
+                    else -> 1000L
+                }
+                handler.postDelayed(this, next)
             }
         }
         imeWatch = runnable
@@ -1127,11 +1134,11 @@ class BubbleOverlayService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val SHOW_MILLIS = 5000L
         /** 入场：照 LinkGo 胶囊「从贴边侧滑回来 + 淡入」，位移距离与时长。 */
-        private const val ENTER_SLIDE_DP = 28
-        private const val ENTER_MS = 250L
+        private const val ENTER_SLIDE_DP = 40
+        private const val ENTER_MS = 450L
         /** 淡入与缩放比位移先收尾：位移还在走、透明度已经到 1，观感更「稳」而不是一起停。 */
-        private const val ENTER_FADE_MS = 200L
-        private const val ENTER_SCALE_START = 0.96f
+        private const val ENTER_FADE_MS = 400L
+        private const val ENTER_SCALE_START = 0.90f
 
         /** 反射连续读不到几次才认定键盘真的收起（约 3 × 400ms），过滤键盘动画期间的空窗。 */
         private const val IME_ZERO_CONFIRM = 3
