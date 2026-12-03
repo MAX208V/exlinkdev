@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,8 +24,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.sol01st.nobrowser.core.CopyBlockEntry
 import io.github.sol01st.nobrowser.data.InstalledApps
 import io.github.sol01st.nobrowser.data.RuleStore
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -41,6 +44,10 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 语义只有一条：**表里的应用复制内容时什么都不弹**（气泡、标准/实时通知、超级岛一起）。
  * 空表 = 不限制，所以这个功能默认是「关」的，不配就和以前一模一样。
  *
+ * 每条记录都带着**保存那一刻的应用名**（[CopyBlockEntry.label]）：应用还在时界面用实时名字，
+ * 卸载后就用这份快照，于是「已卸载」那一栏也不会只剩一串包名。
+ * 打开页面时会顺手把已安装应用的当前名字补录进去，保证快照不会太旧。
+ *
  * 勾选立即落盘（[RuleStore.saveCopyBlocklist]），没有「保存」按钮——这里每个开关都是幂等的，
  * 加一步确认只会让用户以为没生效。判定在 App 进程做，改完下一次复制就生效，不用重启宿主。
  *
@@ -55,20 +62,44 @@ fun CopyBlocklistScreen(store: RuleStore, onBack: () -> Unit) {
     // 本机应用列表读一次就够：页面开着的时候不会变，真变了退出再进
     val installed = remember { InstalledApps.load(context) }
     val installedPkgs = remember(installed) { installed.map { it.pkg }.toSet() }
-    var selected by remember { mutableStateOf(store.loadCopyBlocklist().toSet()) }
+    var selected by remember { mutableStateOf(store.loadCopyBlocklist().associateBy { it.pkg }) }
 
-    fun persist(next: Set<String>) {
+    fun persist(next: Map<String, CopyBlockEntry>) {
         selected = next
-        store.saveCopyBlocklist(next.toList())
+        store.saveCopyBlocklist(next.values.toList())
     }
 
-    fun toggle(pkg: String) {
-        persist(if (pkg in selected) selected - pkg else selected + pkg)
+    fun toggle(item: InstalledApps.Item) {
+        persist(
+            if (item.pkg in selected) {
+                selected - item.pkg
+            } else {
+                selected + (item.pkg to CopyBlockEntry(item.pkg, item.label))
+            },
+        )
     }
 
-    // 拉黑过、后来把应用卸了：这些包名还留在配置里，得能看见、能删掉
+    // 名字快照：已安装的应用每次进页面都刷新一遍名字，卸载后才不会显示成旧名字
+    LaunchedEffect(installed) {
+        val live = installed.associate { it.pkg to it.label }
+        var changed = false
+        val next = selected.mapValues { (pkg, entry) ->
+            val name = live[pkg]
+            if (name != null && name != entry.label) {
+                changed = true
+                entry.copy(label = name)
+            } else {
+                entry
+            }
+        }
+        if (changed) persist(next)
+    }
+
+    // 拉黑过、后来把应用卸了：这些记录还在配置里，要能看见、能删掉
     val missing = remember(selected, installedPkgs) {
-        (selected - installedPkgs).sorted()
+        selected.values
+            .filter { it.pkg !in installedPkgs }
+            .sortedBy { it.label.ifBlank { it.pkg } }
     }
 
     val list = remember(installed, query, selected) {
@@ -118,7 +149,7 @@ fun CopyBlocklistScreen(store: RuleStore, onBack: () -> Unit) {
                             "已选 ${selected.size} 个应用，这些应用复制内容时不再弹出提示"
                         },
                         fontSize = 14.sp,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                        fontWeight = FontWeight.Medium,
                     )
                     Spacer(Modifier.height(6.dp))
                     AppText(
@@ -153,22 +184,23 @@ fun CopyBlocklistScreen(store: RuleStore, onBack: () -> Unit) {
             if (missing.isNotEmpty()) {
                 item {
                     AppText(
-                        "已选但未安装",
+                        "已卸载",
                         fontSize = 12.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.padding(start = 28.dp, top = 8.dp, bottom = 2.dp),
                     )
                 }
-                items(missing, key = { "missing:" + it }) { pkg ->
+                items(missing, key = { "missing:" + it.pkg }) { entry ->
                     NxbCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp),
                         cornerRadius = 18.dp,
-                        onClick = { persist(selected - pkg) },
+                        onClick = { persist(selected - entry.pkg) },
                     ) {
                         BasicComponent(
-                            title = pkg,
+                            // 快照没记到名字的老数据（升级前只存了包名）只能退回包名
+                            title = entry.label.ifBlank { entry.pkg },
                             summary = "已卸载 · 点一下移出黑名单",
                         )
                     }
@@ -192,11 +224,17 @@ fun CopyBlocklistScreen(store: RuleStore, onBack: () -> Unit) {
                             Switch(
                                 checked = checked,
                                 onCheckedChange = { on ->
-                                    persist(if (on) selected + item.pkg else selected - item.pkg)
+                                    if (on) {
+                                        persist(
+                                            selected + (item.pkg to CopyBlockEntry(item.pkg, item.label)),
+                                        )
+                                    } else {
+                                        persist(selected - item.pkg)
+                                    }
                                 },
                             )
                         },
-                        onClick = { toggle(item.pkg) },
+                        onClick = { toggle(item) },
                     )
                 }
             }

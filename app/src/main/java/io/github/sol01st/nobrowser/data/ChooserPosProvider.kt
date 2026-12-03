@@ -179,7 +179,7 @@ class ChooserPosProvider : ContentProvider() {
         // 规则总开关关闭 = 复制后什么都不弹（气泡 / 标准 / 实时 / 超级岛一起）
         if (!store.loadRulesEnabled()) return false
         // 黑名单：列表内的应用什么都不弹。空表 = 不限制，与加这个功能之前完全一致。
-        val blocked = store.loadCopyBlocklist()
+        val blocked = store.loadCopyBlocklist().mapTo(HashSet()) { it.pkg }
         if (blocked.isNotEmpty() && sources.any { it in blocked }) {
             HookLogFile.append(
                 ctx,

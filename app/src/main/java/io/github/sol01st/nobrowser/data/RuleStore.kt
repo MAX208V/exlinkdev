@@ -2,6 +2,7 @@ package io.github.sol01st.nobrowser.data
 
 import android.content.Context
 import io.github.sol01st.nobrowser.core.Constants
+import io.github.sol01st.nobrowser.core.CopyBlockEntry
 import io.github.sol01st.nobrowser.core.DefaultRules
 import io.github.sol01st.nobrowser.core.DispatchRule
 import io.github.sol01st.nobrowser.core.RulesCodec
@@ -205,10 +206,10 @@ class RuleStore(context: Context) {
      * 空表 = 不限制（老配置没有这个字段，读出来就是空表，行为与加功能之前一致）。
      * 判定发生在 App 进程，改完立刻生效，不需要重启被接管的宿主。
      */
-    fun loadCopyBlocklist(): MutableList<String> =
+    fun loadCopyBlocklist(): MutableList<CopyBlockEntry> =
         RulesCodec.copyBlocklistOf(sp.getString(Constants.PREFS_KEY_RULES, null)).toMutableList()
 
-    fun saveCopyBlocklist(packages: List<String>) {
+    fun saveCopyBlocklist(entries: List<CopyBlockEntry>) {
         val apps = load()
         val saved = sp.getString(Constants.PREFS_KEY_RULES, null)
         sp.edit().putString(
@@ -221,7 +222,8 @@ class RuleStore(context: Context) {
                 RulesCodec.browserPkgOf(saved),
                 RulesCodec.rulesEnabledOf(saved),
                 RulesCodec.rootBoostOf(saved),
-                packages.distinct().sorted(),
+                // 同一个包只留一条（label 以最后一次写入的为准），顺序只求稳定
+                entries.distinctBy { it.pkg }.sortedBy { it.pkg },
             ),
         ).commit()
     }

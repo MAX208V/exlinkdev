@@ -271,6 +271,32 @@ data class DispatchRule(
     }
 }
 
+/**
+ * 复制直达黑名单的一条记录。
+ *
+ * 存的是包名 + 保存那一刻的应用名：[label] 唯一的用途是应用被卸载后还能显示
+ * 「微信」而不是「com.tencent.mm」。应用还在时界面优先用实时读到的名字，
+ * 这里存的值只当兜底，所以它过期了也不会显示错。
+ */
+data class CopyBlockEntry(val pkg: String, val label: String = "") {
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("pkg", pkg)
+        if (label.isNotBlank()) put("label", label)
+    }
+
+    companion object {
+        fun fromJson(raw: Any?): CopyBlockEntry? = when (raw) {
+            // 旧格式（纯包名数组）：升级前的配置就是这么存的
+            is String -> raw.trim().takeIf { it.isNotBlank() }?.let { CopyBlockEntry(it) }
+            is JSONObject -> raw.optString("pkg", "").trim().takeIf { it.isNotBlank() }?.let {
+                CopyBlockEntry(it, raw.optString("label", ""))
+            }
+            else -> null
+        }
+    }
+}
+
 object RulesCodec {
 
     /** 规则文件格式版本，导入时用于兼容性判断。3 起链路规则带 scope。 */
@@ -302,7 +328,7 @@ object RulesCodec {
         browserPkg: String = "",
         rulesEnabled: Boolean = true,
         rootBoost: Boolean = false,
-        copyBlocklist: List<String> = emptyList(),
+        copyBlocklist: List<CopyBlockEntry> = emptyList(),
     ): String = JSONObject()
         .put("schemaVersion", SCHEMA_VERSION)
         .put("exportedAt", System.currentTimeMillis())
@@ -314,17 +340,15 @@ object RulesCodec {
         .put(CONFIG_BROWSER_PKG, browserPkg)
         .put(CONFIG_RULES_ENABLED, rulesEnabled)
         .put(CONFIG_ROOT_BOOST, rootBoost)
-        .put(CONFIG_COPY_BLOCKLIST, JSONArray().apply { copyBlocklist.forEach { put(it) } })
+        .put(CONFIG_COPY_BLOCKLIST, JSONArray().apply { copyBlocklist.forEach { put(it.toJson()) } })
         .toString()
 
-    /** 复制直达黑名单，缺省空表（= 所有应用都触发）。 */
-    fun copyBlocklistOf(json: String?): List<String> {
+    /** 复制直达黑名单，缺省空表（= 所有应用都触发）。兼容只存包名的旧格式。 */
+    fun copyBlocklistOf(json: String?): List<CopyBlockEntry> {
         if (json.isNullOrBlank()) return emptyList()
         return runCatching {
             val array = JSONObject(json).optJSONArray(CONFIG_COPY_BLOCKLIST) ?: return emptyList()
-            (0 until array.length()).mapNotNull { index ->
-                array.optString(index, "").takeIf { it.isNotBlank() }
-            }
+            (0 until array.length()).mapNotNull { index -> CopyBlockEntry.fromJson(array.opt(index)) }
         }.getOrDefault(emptyList())
     }
 
