@@ -22,7 +22,6 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -51,6 +50,8 @@ class BubbleOverlayService : Service() {
     private var hideRunnable: Runnable? = null
     /** 入场动画的三条 animator：用户在动画没跑完时就按下，得先把它们收尾再给按压反馈。 */
     private var introAnims: List<android.animation.Animator> = emptyList()
+    /** 入场动画的落点 x（窗口终态位置）。动画中途被打断时要靠它把窗口拉回来。 */
+    private var introBaseX = Int.MIN_VALUE
     /** 正在淡出的旧气泡：给下一次 show 兜底，避免它没来得及 removeView 就漏在窗口上。 */
     private var fading: View? = null
     /** 点击后正在发启动请求：期间气泡保持可见（系统据此放行），同时挡住重复点击。 */
@@ -228,37 +229,42 @@ class BubbleOverlayService : Service() {
             insets
         }
 
+        // 入场起手：先把窗口整体挪到屏幕右缘外一点。gravity=END 时 x 越小越靠右，
+        // 让窗口自己动 —— 比给 view 做 translationX 干净，后者会被窗口边界裁掉一截。
+        val enterSlide = (ENTER_SLIDE_DP * density).toInt()
+        introBaseX = lp.x
+        lp.x = introBaseX - enterSlide
+
         runCatching { windowManager.addView(row, lp) }.onSuccess {
             bubble = row
             params = lp
-            // 弹出动画分轨：透明度先浮出，缩放带一点过冲再落回 1，位移最后收尾。
-            // 三条各自用 ObjectAnimator —— ViewPropertyAnimator 是单实例，同一次调用里
-            // 所有属性共享时长与插值器，想给 alpha 与 scale 不同时长就只能分开跑。
-            // 时长偏慢一档（160 / 400 / 360）：太快会显得「啪一下跳出来」，慢一点才有浮起感。
-            val rise = 14 * density
+            // 入场照 LinkGo 的胶囊：整颗从贴边侧滑回来，同时淡入。
+            // 位移走窗口 x（屏幕坐标系，不受窗口尺寸裁剪），淡入与位移同步收尾。
             row.alpha = 0f
-            row.scaleX = 0.9f
-            row.scaleY = 0.9f
-            row.translationY = rise
+            row.scaleX = ENTER_SCALE_START
+            row.scaleY = ENTER_SCALE_START
             introAnims = listOf(
+                android.animation.ValueAnimator.ofInt(introBaseX - enterSlide, introBaseX).apply {
+                    duration = ENTER_MS
+                    interpolator = DecelerateInterpolator(1.6f)
+                    addUpdateListener { a ->
+                        lp.x = a.animatedValue as Int
+                        runCatching { windowManager.updateViewLayout(row, lp) }
+                    }
+                    start()
+                },
                 android.animation.ObjectAnimator.ofFloat(row, View.ALPHA, 0f, 1f).apply {
-                    duration = 160L
+                    duration = ENTER_MS
                     interpolator = DecelerateInterpolator(1.3f)
                     start()
                 },
                 android.animation.ObjectAnimator.ofPropertyValuesHolder(
                     row,
-                    android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, 0.9f, 1f),
-                    android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.9f, 1f),
+                    android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, ENTER_SCALE_START, 1f),
+                    android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, ENTER_SCALE_START, 1f),
                 ).apply {
-                    duration = 400L
-                    // 时长变长后同样的 tension 过冲会更明显，稍降一点
-                    interpolator = OvershootInterpolator(1.08f)
-                    start()
-                },
-                android.animation.ObjectAnimator.ofFloat(row, View.TRANSLATION_Y, rise, 0f).apply {
-                    duration = 360L
-                    interpolator = DecelerateInterpolator(1.5f)
+                    duration = ENTER_MS - 60L
+                    interpolator = DecelerateInterpolator(1.4f)
                     start()
                 },
             )
@@ -408,6 +414,15 @@ class BubbleOverlayService : Service() {
         view.scaleX = 1f
         view.scaleY = 1f
         view.translationY = 0f
+        settleIntroX(view)
+    }
+
+    /** 入场位移中途被打断：把窗口挪回终态 x，否则气泡会停在偏屏幕外的位置。 */
+    private fun settleIntroX(view: View) {
+        val lp = params ?: return
+        if (introBaseX == Int.MIN_VALUE || lp.x == introBaseX) return
+        lp.x = introBaseX
+        runCatching { windowManager.updateViewLayout(view, lp) }
     }
 
     /**
@@ -423,6 +438,8 @@ class BubbleOverlayService : Service() {
         hideRunnable = null
         introAnims.forEach { runCatching { it.cancel() } }
         introAnims = emptyList()
+        // 入场没跑完就被收掉：先把窗口 x 拉回终态，别让下一次 show 从半路起步
+        bubble?.let { settleIntroX(it) }
         val view = bubble
         bubble = null
         params = null
@@ -1032,6 +1049,10 @@ class BubbleOverlayService : Service() {
         private const val CHANNEL_ID = "bubble_overlay"
         private const val NOTIFICATION_ID = 1001
         private const val SHOW_MILLIS = 5000L
+        /** 入场：照 LinkGo 胶囊「从贴边侧滑回来 + 淡入」，位移距离与时长。 */
+        private const val ENTER_SLIDE_DP = 28
+        private const val ENTER_MS = 240L
+        private const val ENTER_SCALE_START = 0.96f
 
         @Volatile
         private var instance: BubbleOverlayService? = null
