@@ -223,6 +223,7 @@ object FullBackup {
             RulesCodec.rulesEnabledOf(switchSource),
             RulesCodec.rootBoostOf(switchSource),
             RulesCodec.copyBlocklistOf(switchSource),
+            RulesCodec.customTabsOf(switchSource),
         )
         val editor = configSp.edit().putString(Constants.PREFS_KEY_RULES, json)
         if (RestoreGroup.UI in groups) {

@@ -17,6 +17,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.sol01st.nobrowser.BuildConfig
+import io.github.sol01st.nobrowser.core.CustomTabs
 import io.github.sol01st.nobrowser.data.LauncherIconManager
 import io.github.sol01st.nobrowser.data.RuleStore
 import io.github.sol01st.nobrowser.data.ThemePrefs
@@ -46,6 +47,8 @@ fun SettingsScreen(
     onOpenBackup: () -> Unit,
     onOpenNotice: () -> Unit,
     onOpenCopyBlocklist: () -> Unit,
+    customTabs: Boolean,
+    onCustomTabsChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
 
@@ -54,6 +57,9 @@ fun SettingsScreen(
     // 桌面图标开关的当前状态直接从 PackageManager 读，不额外存 pref，避免和系统不同步
     var launcherVisible by remember { mutableStateOf(LauncherIconManager.isVisible(context)) }
     var hideRecents by remember { mutableStateOf(UiPrefs.hideRecents(context)) }
+    // Custom Tabs 开关的状态放在 AppRoot（那边才能触发重组并统一 persist 下发）
+    // 这台设备上到底有没有浏览器支持 Custom Tabs，决定摘要怎么写
+    val customTabsSupported = remember { CustomTabs.isSupported(context) }
     // 每次都读一遍：从备份页回来时数字要跟着变（目录里最多 10 个文件，开销可以忽略）
     val backupCount = store.backups().size
     // 从黑名单页返回时摘要要立刻跟着变，这里不做 remember（读一次 prefs 很便宜）
@@ -120,6 +126,30 @@ fun SettingsScreen(
                         },
                         endActions = { NxbArrow() },
                         onClick = onOpenCopyBlocklist,
+                    )
+                }
+            }
+
+            // ===== 链接打开方式 =====
+            item { SmallTitle("链接打开方式") }
+            item {
+                GroupCard {
+                    BasicComponent(
+                        title = "用 Custom Tabs 打开",
+                        summary = when {
+                            customTabs -> if (customTabsSupported) {
+                                "浏览器以 Custom Tabs 打开链接（无地址栏、返回更快）"
+                            } else {
+                                "本机浏览器不支持，已自动改用普通方式打开"
+                            }
+                            else -> "用手机浏览器的普通方式打开"
+                        },
+                        endActions = {
+                            Switch(
+                                checked = customTabs,
+                                onCheckedChange = { enable -> onCustomTabsChange(enable) },
+                            )
+                        },
                     )
                 }
             }

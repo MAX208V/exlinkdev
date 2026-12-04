@@ -28,6 +28,7 @@ import android.widget.TextView
 import io.github.sol01st.nobrowser.R
 import io.github.sol01st.nobrowser.core.BrowserResolver
 import io.github.sol01st.nobrowser.core.Constants
+import io.github.sol01st.nobrowser.core.CustomTabs
 import io.github.sol01st.nobrowser.core.DispatchRule
 import io.github.sol01st.nobrowser.core.UrlUtil
 
@@ -1085,8 +1086,19 @@ class BubbleOverlayService : Service() {
 
     /** 兜底：规则目标起不来时至少让用户看到浏览器打开了网页。 */
     private fun openBrowser(url: String, boost: Boolean = false) {
-        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // 开了 Custom Tabs 且浏览器支持时走它，否则保持原来的普通 VIEW。
+        // 开关默认关，先读它一次；只有真开了才去碰包名与 CustomTabsIntent 构造。
+        val custom = runCatching {
+            val store = RuleStore(this)
+            if (!store.loadCustomTabs()) {
+                null
+            } else {
+                CustomTabs.intent(this, url, store.loadBrowserPkg())
+            }
+        }.getOrNull()
+        val intent = custom?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ?: Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (boost && startViaRoot(intent)) return
         runCatching { startActivity(intent) }
     }

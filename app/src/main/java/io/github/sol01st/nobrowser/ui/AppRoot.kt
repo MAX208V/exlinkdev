@@ -157,6 +157,8 @@ fun AppRoot() {
     var dispatchEditing by remember { mutableStateOf(false) }
     // 共用加号的计数：应用页直接跳 Route.Add，规则页靠这个值通知 DispatchScreen 进入新建态
     var ruleAddTick by remember { mutableStateOf(0) }
+    /** Custom Tabs 开关：放在这里才能驱动设置页重组（store 是普通对象，读它不会触发刷新）。 */
+    var customTabs by remember { mutableStateOf(store.loadCustomTabs()) }
     var route by remember { mutableStateOf<Route>(Route.Root) }
 
     // 底栏四页用 Pager 横向切换：手指拖动可切页，选中态跟手；点击底栏则滑过去。
@@ -583,6 +585,14 @@ fun AppRoot() {
                                 onOpenBackup = { route = Route.Backup },
                                 onOpenNotice = { route = Route.Notice },
                                 onOpenCopyBlocklist = { route = Route.CopyBlocklist },
+                                customTabs = customTabs,
+                                onCustomTabsChange = { enable ->
+                                    customTabs = enable
+                                    // 先落盘开关，再走 persist 统一下发：persist → store.save →
+                                    // configJson 会把这个字段重新编进配置，宿主进程下一次点击就生效
+                                    store.saveCustomTabs(enable)
+                                    persist(store.load())
+                                },
                             )
                         }
                         }

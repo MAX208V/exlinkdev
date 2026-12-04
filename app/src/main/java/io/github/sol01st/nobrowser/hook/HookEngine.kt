@@ -31,6 +31,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.sol01st.nobrowser.core.BrowserResolver
 import io.github.sol01st.nobrowser.core.Constants
+import io.github.sol01st.nobrowser.core.CustomTabs
 import io.github.sol01st.nobrowser.core.DefaultRules
 import io.github.sol01st.nobrowser.core.DispatchRule
 import io.github.sol01st.nobrowser.core.LinkRule
@@ -107,6 +108,24 @@ internal object HookEngine {
     @Volatile
     private var rulesEnabled: Boolean = true
 
+    /**
+     * 交给浏览器时用 Custom Tabs 打开（设置里的开关，缺省关）。
+     *
+     * 只作用于 [openExternal] / [openExternalDetached] 这两条「最终给浏览器」的出口；
+     * [openByRule] 里分发到具体 App 的分支不看它，否则规则指定的应用会被浏览器顶掉。
+     */
+    @Volatile
+    private var customTabsEnabled: Boolean = false
+
+    /**
+     * 设置里指定的浏览器包名（「复制直达 → 浏览器」那一项）。
+     *
+     * Custom Tabs 必须交给同一个浏览器，否则用户设了夸克却弹去 Chrome。
+     * 空串表示跟随系统默认。
+     */
+    @Volatile
+    private var browserPkg: String = ""
+
     /** 宿主侧缓存的远程配置对象，避免每次拦截都重新跨进程取一遍。 */
     private var remotePrefs: android.content.SharedPreferences? = null
 
@@ -134,6 +153,8 @@ internal object HookEngine {
         currentApp = app
         dispatchRules = RulesCodec.decodeDispatch(raw)
         rulesEnabled = RulesCodec.rulesEnabledOf(raw)
+        customTabsEnabled = RulesCodec.customTabsOf(raw)
+        browserPkg = RulesCodec.browserPkgOf(raw)
         configSignature = signatureOf(raw)
         i("attached to $packageName, rules=${app.rules.size}, ask=${app.askEachTime}, dispatch=${dispatchRules.size}")
         install(module, loader)
@@ -157,6 +178,8 @@ internal object HookEngine {
         currentApp = decodeRules(raw).firstOrNull { it.packageName == packageName && it.enabled }
         dispatchRules = RulesCodec.decodeDispatch(raw)
         rulesEnabled = RulesCodec.rulesEnabledOf(raw)
+        customTabsEnabled = RulesCodec.customTabsOf(raw)
+        browserPkg = RulesCodec.browserPkgOf(raw)
         i("config reloaded for $packageName, ask=${currentApp?.askEachTime}, dispatch=${dispatchRules.size}")
     }
 
@@ -724,17 +747,47 @@ internal object HookEngine {
         return if (sb.isEmpty()) "-" else sb.toString()
     }
 
+    /**
+     * 构造「把 [url] 交给浏览器」的 Intent：开关打开且浏览器支持时用 Custom Tabs，否则普通 VIEW。
+     *
+     * 两边必须长一样——`FLAG_ACTIVITY_NEW_TASK` 和 [Constants.EXTRA_GUARD] 缺一不可，
+     * 后者是防止自己的 hook 再拦一遍造成死循环。
+     * Custom Tabs 构造失败（浏览器不支持 / 链接不是层级 URL）时静默回退普通 VIEW，
+     * 用户看到的仍然是「浏览器打开了网页」。
+     */
+    private fun browserIntent(context: Context, url: String): Intent {
+        if (customTabsEnabled) {
+            val custom = CustomTabs.intent(context, url, browserPkg)
+            if (custom != null) {
+                // 不加 FLAG_ACTIVITY_NEW_TASK：官方要求启动 Custom Tab 时由调用方
+                // 不要设 NEW_TASK / NEW_DOCUMENT，否则它会另起一个任务、返回时回不到宿主。
+                // 需要 NEW_TASK 的场景（[openExternalDetached]）在那边单独补。
+                i("open external via=customtabs url=$url")
+                return custom
+            }
+            d("custom tabs unavailable, fallback to view url=$url")
+        }
+        return Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Constants.EXTRA_GUARD, true)
+        }
+    }
+
     private fun openExternal(activity: Activity, url: String) {
         runCatching {
-            val view = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                putExtra(Constants.EXTRA_GUARD, true)
-            }
+            val view = browserIntent(activity, url)
             // Application context 不够：QQ 换过 Instrumentation，execStartActivity 里还会弹
             // 「即将离开QQ 打开其他应用」的确认框。这里直接走 Binder 调 ActivityTaskManager。
             if (!startExternalDirect(activity, view)) {
+                // 回退到 context.startActivity：Application context 必须 NEW_TASK。
+                // view 可能是 Custom Tabs 分支（刻意没带 NEW_TASK），这里补一份副本，
+                // 不污染 activity.startActivity 那条分支。
                 val ctx = activity.applicationContext
-                if (ctx != null) ctx.startActivity(view) else activity.startActivity(view)
+                if (ctx != null) {
+                    ctx.startActivity(Intent(view).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } else {
+                    activity.startActivity(view)
+                }
             }
         }.onFailure { Log.w(TAG, "open external failed", it) }
     }
@@ -748,10 +801,9 @@ internal object HookEngine {
      */
     private fun openExternalDetached(context: Context, url: String) {
         runCatching {
-            val view = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                putExtra(Constants.EXTRA_GUARD, true)
-            }
+            val view = browserIntent(context, url)
+            // 用 Application context 启动必须带 NEW_TASK（Custom Tabs 分支在上面刻意没加）
+            view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.applicationContext.startActivity(view)
             i("open detached (activity gone) url=$url")
         }.onFailure { Log.w(TAG, "open external (detached) failed", it) }

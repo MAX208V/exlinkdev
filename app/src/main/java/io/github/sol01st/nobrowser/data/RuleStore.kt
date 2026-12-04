@@ -127,6 +127,7 @@ class RuleStore(context: Context) {
             RulesCodec.rulesEnabledOf(saved),
             RulesCodec.rootBoostOf(saved),
             RulesCodec.copyBlocklistOf(saved),
+            RulesCodec.customTabsOf(saved),
         )
     }
 
@@ -152,6 +153,7 @@ class RuleStore(context: Context) {
                 RulesCodec.rulesEnabledOf(saved),
                 RulesCodec.rootBoostOf(saved),
                 RulesCodec.copyBlocklistOf(saved),
+                RulesCodec.customTabsOf(saved),
             ),
         ).commit()
     }
@@ -174,6 +176,34 @@ class RuleStore(context: Context) {
                 RulesCodec.rulesEnabledOf(saved),
                 enabled,
                 RulesCodec.copyBlocklistOf(saved),
+                RulesCodec.customTabsOf(saved),
+            ),
+        ).commit()
+    }
+
+    /**
+     * 交给浏览器的链接是否用 Custom Tabs 打开，默认关闭。
+     *
+     * 只影响「最终落到浏览器」的那一类出口；分发规则里指定了具体 App 的照旧走 App。
+     */
+    fun loadCustomTabs(): Boolean =
+        RulesCodec.customTabsOf(sp.getString(Constants.PREFS_KEY_RULES, null))
+
+    fun saveCustomTabs(enabled: Boolean) {
+        val apps = load()
+        val saved = sp.getString(Constants.PREFS_KEY_RULES, null)
+        sp.edit().putString(
+            Constants.PREFS_KEY_RULES,
+            RulesCodec.encode(
+                apps,
+                UiPrefs.logging(app),
+                loadDispatch(),
+                RulesCodec.fixBrowserOf(saved),
+                RulesCodec.browserPkgOf(saved),
+                RulesCodec.rulesEnabledOf(saved),
+                RulesCodec.rootBoostOf(saved),
+                RulesCodec.copyBlocklistOf(saved),
+                enabled,
             ),
         ).commit()
     }
@@ -196,6 +226,7 @@ class RuleStore(context: Context) {
                 enabled,
                 RulesCodec.rootBoostOf(saved),
                 RulesCodec.copyBlocklistOf(saved),
+                RulesCodec.customTabsOf(saved),
             ),
         ).commit()
     }
@@ -224,6 +255,7 @@ class RuleStore(context: Context) {
                 RulesCodec.rootBoostOf(saved),
                 // 同一个包只留一条（label 以最后一次写入的为准），顺序只求稳定
                 entries.distinctBy { it.pkg }.sortedBy { it.pkg },
+                RulesCodec.customTabsOf(saved),
             ),
         ).commit()
     }

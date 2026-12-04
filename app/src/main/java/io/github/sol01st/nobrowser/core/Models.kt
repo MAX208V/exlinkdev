@@ -320,6 +320,14 @@ object RulesCodec {
      */
     const val CONFIG_COPY_BLOCKLIST = "copyBlocklist"
 
+    /**
+     * 用 Custom Tabs 打开交给浏览器的链接，默认关闭。
+     *
+     * 关着的时候行为与加这个开关之前逐字节一致（裸 `ACTION_VIEW`），
+     * 所以老配置读不到这个字段就是关闭。
+     */
+    const val CONFIG_CUSTOM_TABS = "customTabs"
+
     fun encode(
         apps: List<TargetApp>,
         logging: Boolean = true,
@@ -329,6 +337,7 @@ object RulesCodec {
         rulesEnabled: Boolean = true,
         rootBoost: Boolean = false,
         copyBlocklist: List<CopyBlockEntry> = emptyList(),
+        customTabs: Boolean = false,
     ): String = JSONObject()
         .put("schemaVersion", SCHEMA_VERSION)
         .put("exportedAt", System.currentTimeMillis())
@@ -341,6 +350,7 @@ object RulesCodec {
         .put(CONFIG_RULES_ENABLED, rulesEnabled)
         .put(CONFIG_ROOT_BOOST, rootBoost)
         .put(CONFIG_COPY_BLOCKLIST, JSONArray().apply { copyBlocklist.forEach { put(it.toJson()) } })
+        .put(CONFIG_CUSTOM_TABS, customTabs)
         .toString()
 
     /** 复制直达黑名单，缺省空表（= 所有应用都触发）。兼容只存包名的旧格式。 */
@@ -356,6 +366,12 @@ object RulesCodec {
     fun rootBoostOf(json: String?): Boolean {
         if (json.isNullOrBlank()) return false
         return runCatching { JSONObject(json).optBoolean(CONFIG_ROOT_BOOST, false) }.getOrDefault(false)
+    }
+
+    /** 交给浏览器时是否用 Custom Tabs，缺省 false（保持旧行为）。 */
+    fun customTabsOf(json: String?): Boolean {
+        if (json.isNullOrBlank()) return false
+        return runCatching { JSONObject(json).optBoolean(CONFIG_CUSTOM_TABS, false) }.getOrDefault(false)
     }
 
     /** 全部规则总开关，缺省 true。 */

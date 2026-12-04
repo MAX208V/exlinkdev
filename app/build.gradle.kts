@@ -114,6 +114,9 @@ dependencies {
     // 真毛玻璃：提示条采样自己下层的内容再模糊（Android 12+ 走 RenderEffect，低版本自动回退成半透明底）
     implementation("dev.chrisbanes.haze:haze:1.6.10")
 
+    // Custom Tabs：把链接交给浏览器的「无地址栏内嵌页」形态（Chrome / Edge / 夸克 / Via 等支持）
+    implementation("androidx.browser:browser:1.9.0")
+
     // 小米焦点通知（超级岛）参数构造。纯 Bundle extras，不需要任何签名权限
     implementation("com.xzakota.hyper.notification:focus-api:1.4")
 
